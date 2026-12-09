@@ -87,8 +87,8 @@ func TestMarkMigrated(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := writePlist(filepath.Join(sysDir, "SystemVersion.plist"), map[string]any{
-		"ProductBuildVersion": "24B156",
-		"ProductVersion":      "27.2.1",
+		"ProductBuildVersion": "22G100",
+		"ProductVersion":      "18.6.2",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -105,11 +105,11 @@ func TestMarkMigrated(t *testing.T) {
 	if _, err := plist.Unmarshal(b, &got); err != nil {
 		t.Fatalf("unmarshal migration plist: %v", err)
 	}
-	if got["LastSystemVersion"] != "24B156" {
-		t.Fatalf("LastSystemVersion = %v, want 24B156", got["LastSystemVersion"])
+	if got["LastSystemVersion"] != "22G100" {
+		t.Fatalf("LastSystemVersion = %v, want 22G100", got["LastSystemVersion"])
 	}
 	res, ok := got["DMLastMigrationResults"].(map[string]any)
-	if !ok || res["buildVersion"] != "24B156" || res["success"] != true {
+	if !ok || res["buildVersion"] != "22G100" || res["success"] != true {
 		t.Fatalf("DMLastMigrationResults = %#v", got["DMLastMigrationResults"])
 	}
 

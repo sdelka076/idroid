@@ -6,7 +6,7 @@ set -e
 cd "$(dirname "$0")/.."
 O=build/guest-audio/iDroidAudio.driver
 rm -rf "$O" && mkdir -p "$O"
-xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -g -Wall -Wno-unused-parameter -bundle \
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=18.0 -O1 -g -Wall -Wno-unused-parameter -bundle \
   -framework CoreFoundation -framework CoreAudio guest/audio/idroid_audio.c -o "$O/iDroidAudio"
 rm -rf "$O/iDroidAudio.dSYM"
 # dyld loads nothing unsigned; any signature does (ad hoc, in the binary).

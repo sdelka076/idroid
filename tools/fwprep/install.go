@@ -12,8 +12,8 @@ import (
 
 // The IPSW's members the app downloads (FirmwareDownload.java).
 const (
-	systemImage  = "141-10327-223.dmg.aea"
-	cryptexImage = "141-09773-235.dmg.aea"
+	systemImage  = "043-19442-102.dmg.aea"
+	cryptexImage = "043-19195-102.dmg.aea"
 	deviceTree   = "DeviceTree.d27ap.im4p"
 )
 
@@ -42,9 +42,19 @@ func install(args []string) error {
 	}
 	// The volume's root has a .file (a placeholder of the APFS driver's) no root has.
 	err = extract(im, "", *root, func(rel string) bool { return rel == ".file" }, progressBytes)
-	im.Close()
+	closeErr := im.Close()
 	if err != nil {
 		return fmt.Errorf("system volume: %w", err)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close system volume: %w", closeErr)
+	}
+	// Keep the peak disk use down: the compressed image is no longer needed once it has
+	// been extracted. If a later step fails, the next install can download it again.
+	if !*keep {
+		if err := os.Remove(img(systemImage)); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove extracted system image: %w", err)
+		}
 	}
 
 	// The OS cryptex, where the System volume's System/Cryptexes/OS points.
@@ -54,9 +64,17 @@ func install(args []string) error {
 		return err
 	}
 	err = extract(im, "", filepath.Join(*root, "private/preboot/Cryptexes/OS"), nil, progressBytes)
-	im.Close()
+	closeErr = im.Close()
 	if err != nil {
 		return fmt.Errorf("OS cryptex: %w", err)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close OS cryptex: %w", closeErr)
+	}
+	if !*keep {
+		if err := os.Remove(img(cryptexImage)); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove extracted OS cryptex: %w", err)
+		}
 	}
 
 	step("cache")

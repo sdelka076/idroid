@@ -31,16 +31,16 @@ import java.util.zip.Inflater;
 final class FirmwareDownload {
     private static final String TAG = "iDroid";
 
-    /** The firmware iDroid runs (README): one build, for one phone. */
-    static final String VERSION = "27.2.1", BUILD = "24B156", DEVICE = "iPhone14,7", DEVICE_NAME = "iPhone 14";
-    static final String URL_IPSW = "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/"
-            + "iPhone14,7_27.2.1_24B156_Restore.ipsw";
-    private static final long IPSW_SIZE = 11435790353L;
-    /** The members, with their sizes in the archive (a check, and the total before the archive is read). */
-    static final String SYSTEM = "141-10327-223.dmg.aea", CRYPTEX = "141-09773-235.dmg.aea",
+    /** The firmware iDroid runs: iOS 18.6.2 (22G100) for iPhone 14 (iPhone14,7). */
+    static final String VERSION = "18.6.2", BUILD = "22G100", DEVICE = "iPhone14,7", DEVICE_NAME = "iPhone 14";
+    static final String URL_IPSW = "https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20981/"
+            + "FB2735B0-A2A2-43AB-8483-331E776BF71F/iPhone14,7_18.6.2_22G100_Restore.ipsw";
+    private static final long IPSW_SIZE = 9178153651L;
+    /** IPSW members verified from the 18.6.2 BuildManifest.plist and ZIP directory. */
+    static final String SYSTEM = "043-19442-102.dmg.aea", CRYPTEX = "043-19195-102.dmg.aea",
             DEVICE_TREE = "Firmware/all_flash/DeviceTree.d27ap.im4p";
     private static final String[] MEMBERS = {DEVICE_TREE, CRYPTEX, SYSTEM};
-    private static final long[] SIZES = {51588L, 2415919104L, 8388608000L};
+    private static final long[] SIZES = {50882L, 1677721600L, 6979321856L};
     static final long TOTAL = SIZES[0] + SIZES[1] + SIZES[2];
 
     enum Phase { IDLE, CONNECTING, DOWNLOADING, WAITING, VERIFYING, PAUSED, DONE, FAILED }

@@ -1,5 +1,5 @@
-// sysctl: the values an iPhone 14 (iPhone14,7, D27AP, A15) on iOS 27.2.1 (24B156) reports,
-// with host counts for CPUs and memory.
+// sysctl compatibility values for iPhone14,7 (D27AP, A15), targeting iOS 18.6.2 (22G100).
+// The IPSW build/version are confirmed; the XNU build string has not been verified from the kernel.
 #include <sys/sysinfo.h>
 #include <unistd.h>
 
@@ -50,9 +50,9 @@ const timeval32x kZeroTimeval{};
 
 const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
-    {"kern.osrelease", {1, 2}, [] { return str("27.2.0"); }},
+    {"kern.osrelease", {1, 2}, [] { return str("24.6.0"); }},
     {"kern.osrevision", {1, 3}, [] { return i32(199506); }},
-    {"kern.version", {1, 4}, [] { return str("Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110"); }},
+    {"kern.version", {1, 4}, [] { return str("Darwin Kernel Version 24.6.0: RELEASE_ARM64_T8110"); }},
     {"kern.maxvnodes", {1, 5}, [] { return i32(150000); }},
     {"kern.maxproc", {1, 6}, [] { return i32(2000); }},
     {"kern.maxfiles", {1, 7}, [] { return i32(150000); }},
@@ -64,9 +64,9 @@ const Entry kEntries[] = {
     {"kern.maxfilesperproc", {1, 29}, [] { return i32(10240); }},
     {"kern.maxprocperuid", {1, 30}, [] { return i32(1000); }},
     {"kern.usrstack64", {1, 59}, [] { return i64(0x170000000); }},
-    {"kern.osversion", {1, 65}, [] { return str("24B156"); }},
-    {"kern.osproductversion", {0}, [] { return str("27.2.1"); }},
-    {"kern.osproductversioncompat", {0}, [] { return str("27.2.1"); }},
+    {"kern.osversion", {1, 65}, [] { return str("22G100"); }},
+    {"kern.osproductversion", {0}, [] { return str("18.6.2"); }},
+    {"kern.osproductversioncompat", {0}, [] { return str("18.6.2"); }},
     {"kern.osreleasetype", {0}, [] { return str("User"); }},
     {"kern.secure_kernel", {0}, [] { return i32(1); }},
     {"kern.hv_vmm_present", {0}, [] { return i32(0); }},

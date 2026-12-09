@@ -1,6 +1,6 @@
-# Builds the Android app with every part (ikernel, fwprep, the GPU path, the speaker's driver,
-# the IPA installer) on a Mac, as scripts/build-*.sh do by hand, and keeps it as the run's
-# artifact. A tag v* also puts it on that tag's release.
+# Builds the Android app on a Mac and keeps it as the run's artifact. The iOS 18 port omits
+# the iOS 27-specific GPU path until its private ABI and CPU fallback are validated. A tag v*
+# also puts the built artifact on that tag's release.
 #
 # Signing: the repository secret ANDROID_KEYSTORE (build/debug.keystore, base64) signs with the
 # project's key, so a build installs over the last one. Without it (pull requests from forks)
@@ -59,23 +59,8 @@ jobs:
           go-version-file: tools/fwprep/go.mod
           cache-dependency-path: tools/fwprep/go.sum
 
-      # reims-vgpu's build (Rust) is most of the time: its dependencies and its target directory
-      # are kept between runs, per pinned sources and patches.
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            work/src/reims-vgpu/target
-          key: gpu-${{ hashFiles('scripts/gpu-sources.sh', 'gpu/patches/*') }}
-          restore-keys: gpu-
-
-      - name: GPU sources
-        run: |
-          scripts/gpu-sources.sh
-          cd work/src/reims-vgpu
-          rustup toolchain install   # the one its rust-toolchain.toml names
-          rustup target add aarch64-linux-android
+      - name: fwprep tests
+        run: cd tools/fwprep && go test ./...
 
       - name: ikernel
         run: scripts/build.sh
@@ -83,9 +68,8 @@ jobs:
         run: |
           scripts/build-audio.sh
           scripts/build-installer.sh
-      - name: GPU library, Metal bundle, host
-        run: JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib bundle host
-
+      # The hardware GPU ABI in this checkout is specific to iOS 27. Omit it until ported;
+      # whether the CPU-rendering fallback works on iOS 18 is not yet validated.
       - name: Signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
@@ -102,8 +86,9 @@ jobs:
       - name: APK
         run: |
           scripts/build-apk.sh | tee build/apk.log
-          # Every part is in it: build-apk.sh only warns about a missing one.
-          if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
+          # GPU is omitted, but this APK is only a build artifact—not proof of an iOS 18 port.
+          # All boot-critical parts must still be present.
+          if grep '^build-apk.sh: no' build/apk.log | grep -v 'no build/gpu'; then exit 1; fi
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
