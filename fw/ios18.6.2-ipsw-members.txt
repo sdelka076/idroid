@@ -1,0 +1,7 @@
+IPSW=https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20981/FB2735B0-A2A2-43AB-8483-331E776BF71F/iPhone14,7_18.6.2_22G100_Restore.ipsw
+ENTRIES=130 CENTRAL_DIRECTORY_BYTES=11990
+MEMBER	043-19195-102.dmg.aea	1677721600	1677721600	method=0	crc=8464aa0d	header=150463689
+MEMBER	043-19442-102.dmg.aea	6979321856	6979321856	method=0	crc=16b671da	header=1828185360
+MEMBER	BuildManifest.plist	359328	22642	method=8	crc=ac10c7ad	header=8951583222
+MEMBER	Firmware/all_flash/DeviceTree.d27ap.im4p	50862	50882	method=8	crc=797f3f58	header=9119247668
+MEMBER	Restore.plist	1034	429	method=8	crc=c8c920ba	header=9159467895
