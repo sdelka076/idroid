@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The panel: black, the whole screen. -->
+    <style name="Panel" parent="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+</resources>

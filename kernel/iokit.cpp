@@ -1,0 +1,1901 @@
+#include "iokit.h"
+
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <ctime>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <new>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "gpu.h"
+#include "hostlink.h"
+#include "iosurface.h"
+#include "ipc.h"
+#include "log.h"
+#include "path.h"
+#include "signals.h"
+#include "vm.h"
+
+namespace idroid::iokit {
+namespace {
+
+// Whether this process has met `key` before: for a diagnostic that says the same thing each
+// time it is asked. (No lock: a fork may come at any moment. With no room left: no.)
+bool said_before(uint64_t key) {
+  static std::atomic<uint64_t> seen[512];
+  key |= 1;
+  for (uint32_t k = 0; k < 8; ++k) {
+    std::atomic<uint64_t>& slot = seen[(key + k) % 512];
+    uint64_t have = slot.load(std::memory_order_relaxed);
+    if (have == key) return true;
+    if (!have && slot.compare_exchange_strong(have, key)) return false;
+    if (have == key) return true;
+  }
+  return false;
+}
+
+using mig::Kobj;
+using mig::ReplySpec;
+using mig::Request;
+
+constexpr int32_t kIOReturnBadArgument = static_cast<int32_t>(0xe00002c2);
+constexpr int32_t kIOReturnUnsupported = static_cast<int32_t>(0xe00002c7);
+constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xe00002f0);
+constexpr int32_t kIOReturnNoDevice = static_cast<int32_t>(0xe00002c0);
+constexpr int32_t kIOReturnNoMemory = static_cast<int32_t>(0xe00002bd);
+constexpr int32_t kIOReturnNoSpace = static_cast<int32_t>(0xe00002db);
+constexpr uint32_t kWrappedKeyMagic = 0x574b4449;  // 'IDKW': AppleKeyStore wrapped keys
+
+// The built-in panel the framebuffer service reports (iPhone14,7).
+constexpr uint32_t kPanelWidth = 1170, kPanelHeight = 2532, kPanelPpi = 460;
+bool g_panel_on = true;  // as iBoot leaves it, showing the logo
+
+// ---- values (OSObject trees) ---------------------------------------------------------------
+
+struct Value {
+  enum T : uint8_t { kNone, kDict, kArray, kSet, kNumber, kString, kData, kBool } t = kNone;
+  uint64_t num = 0;
+  uint32_t bits = 64;
+  bool b = false;
+  std::string s;  // string or data bytes
+  std::vector<std::pair<std::string, Value>> dict;
+  std::vector<Value> arr;
+
+  const Value* get(const char* key) const {
+    for (const auto& kv : dict)
+      if (kv.first == key) return &kv.second;
+    return nullptr;
+  }
+};
+
+bool equal(const Value& a, const Value& b) {
+  if (a.t != b.t) {
+    // a string matches data holding the same bytes (device tree properties are data)
+    auto bytes = [](const Value& v, std::string* out) {
+      if (v.t == Value::kString) { *out = v.s; return true; }
+      if (v.t == Value::kData) {
+        *out = v.s;
+        while (!out->empty() && out->back() == 0) out->pop_back();
+        return true;
+      }
+      return false;
+    };
+    std::string x, y;
+    return bytes(a, &x) && bytes(b, &y) && x == y;
+  }
+  switch (a.t) {
+    case Value::kNumber: return a.num == b.num;
+    case Value::kBool: return a.b == b.b;
+    case Value::kString: case Value::kData: return a.s == b.s;
+    case Value::kArray: case Value::kSet:
+      if (a.arr.size() != b.arr.size()) return false;
+      for (size_t i = 0; i < a.arr.size(); ++i)
+        if (!equal(a.arr[i], b.arr[i])) return false;
+      return true;
+    case Value::kDict:
+      if (a.dict.size() != b.dict.size()) return false;
+      for (const auto& kv : a.dict) {
+        const Value* o = b.get(kv.first.c_str());
+        if (!o || !equal(kv.second, *o)) return false;
+      }
+      return true;
+    default: return true;
+  }
+}
+
+// OSSerializeBinary.
+class BinParser {
+ public:
+  BinParser(const uint8_t* p, size_t n) : p_(p), n_(n) {}
+  bool parse(Value* out) {
+    if (n_ < 4 || (p_[0] != 0xd3 && p_[0] != 0xd4)) return false;
+    pos_ = 4;
+    bool end;
+    return one(out, &end);
+  }
+
+ private:
+  bool word(uint32_t* w) {
+    if (pos_ + 4 > n_) return false;
+    memcpy(w, p_ + pos_, 4);
+    pos_ += 4;
+    return true;
+  }
+  bool one(Value* v, bool* end) {
+    uint32_t key;
+    if (!word(&key)) return false;
+    uint32_t type = key & 0x7F000000u, len = key & 0x00FFFFFFu;
+    *end = key & 0x80000000u;
+    size_t padded = (len + 3) & ~3u;
+    size_t my_index = objs_.size();
+    objs_.emplace_back();
+    switch (type) {
+      case 0x01000000: case 0x02000000: case 0x03000000: {
+        v->t = type == 0x01000000 ? Value::kDict : type == 0x02000000 ? Value::kArray : Value::kSet;
+        bool e = len == 0;
+        while (!e) {
+          if (v->t == Value::kDict) {
+            Value k;
+            bool ke;
+            if (!one(&k, &ke)) return false;
+            Value val;
+            if (!one(&val, &e)) return false;
+            std::string ks = k.s;
+            if (k.t == Value::kString && !ks.empty() && ks.back() == 0) ks.pop_back();
+            v->dict.emplace_back(ks, std::move(val));
+          } else {
+            Value val;
+            if (!one(&val, &e)) return false;
+            v->arr.push_back(std::move(val));
+          }
+        }
+        break;
+      }
+      case 0x04000000:  // number: len = bits, 8 bytes follow
+        if (pos_ + 8 > n_) return false;
+        v->t = Value::kNumber;
+        v->bits = len;
+        memcpy(&v->num, p_ + pos_, 8);
+        pos_ += 8;
+        break;
+      case 0x08000000:  // symbol (length includes the NUL)
+        if (pos_ + padded > n_) return false;
+        v->t = Value::kString;
+        v->s.assign(reinterpret_cast<const char*>(p_ + pos_), len ? len - 1 : 0);
+        pos_ += padded;
+        break;
+      case 0x09000000:  // string
+      case 0x0A000000:  // data
+        if (pos_ + padded > n_) return false;
+        v->t = type == 0x09000000 ? Value::kString : Value::kData;
+        v->s.assign(reinterpret_cast<const char*>(p_ + pos_), len);
+        pos_ += padded;
+        break;
+      case 0x0B000000:
+        v->t = Value::kBool;
+        v->b = len != 0;
+        break;
+      case 0x0C000000:  // reference to an earlier object
+        if (len >= my_index) return false;
+        *v = objs_[len];
+        objs_.pop_back();
+        return true;
+      default:
+        return false;
+    }
+    objs_[my_index] = *v;
+    return true;
+  }
+  const uint8_t* p_;
+  size_t n_, pos_ = 0;
+  std::vector<Value> objs_;
+};
+
+void ser(std::vector<uint8_t>& o, const Value& v, bool last) {
+  auto word = [&](uint32_t w) { o.insert(o.end(), reinterpret_cast<uint8_t*>(&w), reinterpret_cast<uint8_t*>(&w) + 4); };
+  auto bytes = [&](const void* p, size_t n) {
+    o.insert(o.end(), static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + n);
+    while (o.size() & 3) o.push_back(0);
+  };
+  uint32_t e = last ? 0x80000000u : 0;
+  switch (v.t) {
+    case Value::kDict: {
+      word(0x01000000u | e | static_cast<uint32_t>(v.dict.size()));
+      for (size_t i = 0; i < v.dict.size(); ++i) {
+        word(0x08000000u | static_cast<uint32_t>(v.dict[i].first.size() + 1));
+        bytes(v.dict[i].first.c_str(), v.dict[i].first.size() + 1);
+        ser(o, v.dict[i].second, i + 1 == v.dict.size());
+      }
+      break;
+    }
+    case Value::kArray: case Value::kSet:
+      word((v.t == Value::kArray ? 0x02000000u : 0x03000000u) | e | static_cast<uint32_t>(v.arr.size()));
+      for (size_t i = 0; i < v.arr.size(); ++i) ser(o, v.arr[i], i + 1 == v.arr.size());
+      break;
+    case Value::kNumber:
+      word(0x04000000u | e | v.bits);
+      bytes(&v.num, 8);
+      break;
+    case Value::kString:
+      word(0x09000000u | e | static_cast<uint32_t>(v.s.size()));
+      bytes(v.s.data(), v.s.size());
+      break;
+    case Value::kData:
+      word(0x0A000000u | e | static_cast<uint32_t>(v.s.size()));
+      bytes(v.s.data(), v.s.size());
+      break;
+    case Value::kBool:
+      word(0x0B000000u | e | (v.b ? 1 : 0));
+      break;
+    default:
+      word(0x0A000000u | e);
+      break;
+  }
+}
+
+std::vector<uint8_t> serialize(const Value& v) {
+  std::vector<uint8_t> o = {0xd3, 0, 0, 0};
+  ser(o, v, true);
+  return o;
+}
+
+// IOKit's XML (OSSerialize): no plist wrapper.
+void xml(std::string& o, const Value& v) {
+  auto esc = [&](const std::string& s) {
+    for (char ch : s) {
+      if (ch == '<') o += "&lt;";
+      else if (ch == '>') o += "&gt;";
+      else if (ch == '&') o += "&amp;";
+      else o += ch;
+    }
+  };
+  static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  switch (v.t) {
+    case Value::kDict:
+      o += "<dict>";
+      for (const auto& kv : v.dict) {
+        o += "<key>";
+        esc(kv.first);
+        o += "</key>";
+        xml(o, kv.second);
+      }
+      o += "</dict>";
+      break;
+    case Value::kArray: case Value::kSet:
+      o += v.t == Value::kArray ? "<array>" : "<set>";
+      for (const auto& x : v.arr) xml(o, x);
+      o += v.t == Value::kArray ? "</array>" : "</set>";
+      break;
+    case Value::kNumber: {
+      char b[64];
+      snprintf(b, sizeof b, "<integer size=\"%u\">0x%llx</integer>", v.bits, (unsigned long long)v.num);
+      o += b;
+      break;
+    }
+    case Value::kString: o += "<string>"; esc(v.s); o += "</string>"; break;
+    case Value::kBool: o += v.b ? "<true/>" : "<false/>"; break;
+    case Value::kData: {
+      o += "<data>";
+      const auto* d = reinterpret_cast<const uint8_t*>(v.s.data());
+      size_t n = v.s.size();
+      for (size_t i = 0; i < n; i += 3) {
+        uint32_t x = d[i] << 16 | (i + 1 < n ? d[i + 1] << 8 : 0) | (i + 2 < n ? d[i + 2] : 0);
+        o += kB64[(x >> 18) & 63];
+        o += kB64[(x >> 12) & 63];
+        o += i + 1 < n ? kB64[(x >> 6) & 63] : '=';
+        o += i + 2 < n ? kB64[x & 63] : '=';
+      }
+      o += "</data>";
+      break;
+    }
+    default: break;
+  }
+}
+
+// A small XML reader for matching dictionaries.
+class XmlParser {
+ public:
+  explicit XmlParser(const std::string& s) : s_(s) {}
+  bool parse(Value* v) { skip(); return value(v); }
+
+ private:
+  void skip() { while (p_ < s_.size() && (s_[p_] == ' ' || s_[p_] == '\n' || s_[p_] == '\t' || s_[p_] == '\r')) ++p_; }
+  bool tag(std::string* name, bool* close, bool* empty) {
+    skip();
+    if (p_ >= s_.size() || s_[p_] != '<') return false;
+    size_t e = s_.find('>', p_);
+    if (e == std::string::npos) return false;
+    std::string t = s_.substr(p_ + 1, e - p_ - 1);
+    p_ = e + 1;
+    *close = !t.empty() && t[0] == '/';
+    *empty = !t.empty() && t.back() == '/';
+    if (*close) t = t.substr(1);
+    if (*empty) t.pop_back();
+    size_t sp = t.find_first_of(" \t");
+    *name = sp == std::string::npos ? t : t.substr(0, sp);
+    return true;
+  }
+  std::string text() {
+    size_t e = s_.find('<', p_);
+    std::string t = s_.substr(p_, e - p_);
+    p_ = e;
+    std::string r;
+    for (size_t i = 0; i < t.size(); ++i) {
+      if (t[i] == '&') {
+        if (!t.compare(i, 4, "&lt;")) { r += '<'; i += 3; continue; }
+        if (!t.compare(i, 4, "&gt;")) { r += '>'; i += 3; continue; }
+        if (!t.compare(i, 5, "&amp;")) { r += '&'; i += 4; continue; }
+      }
+      r += t[i];
+    }
+    return r;
+  }
+  bool value(Value* v) {
+    std::string name;
+    bool close, empty;
+    if (!tag(&name, &close, &empty) || close) return false;
+    if (name == "true" || name == "false") { v->t = Value::kBool; v->b = name == "true"; return true; }
+    if (name == "dict" || name == "array" || name == "set") {
+      v->t = name == "dict" ? Value::kDict : name == "array" ? Value::kArray : Value::kSet;
+      if (empty) return true;
+      while (true) {
+        size_t save = p_;
+        std::string n2;
+        bool c2, e2;
+        if (!tag(&n2, &c2, &e2)) return false;
+        if (c2) return true;
+        if (v->t == Value::kDict) {
+          if (n2 != "key") return false;
+          std::string k = text();
+          tag(&n2, &c2, &e2);
+          Value val;
+          if (!value(&val)) return false;
+          v->dict.emplace_back(k, std::move(val));
+        } else {
+          p_ = save;
+          Value val;
+          if (!value(&val)) return false;
+          v->arr.push_back(std::move(val));
+        }
+      }
+    }
+    std::string t = empty ? std::string() : text();
+    if (!empty) { std::string n2; bool c2, e2; tag(&n2, &c2, &e2); }
+    if (name == "string") { v->t = Value::kString; v->s = t; return true; }
+    if (name == "integer") { v->t = Value::kNumber; v->num = strtoull(t.c_str(), nullptr, 0); return true; }
+    if (name == "data") {
+      v->t = Value::kData;
+      uint32_t acc = 0;
+      int nbits = 0;
+      for (char ch : t) {
+        const char* k = strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", ch);
+        if (!k || !ch) continue;
+        acc = acc << 6 | static_cast<uint32_t>(k - "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+        nbits += 6;
+        if (nbits >= 8) { nbits -= 8; v->s += static_cast<char>((acc >> nbits) & 0xFF); }
+      }
+      return true;
+    }
+    v->t = Value::kString;
+    v->s = t;
+    return true;
+  }
+  const std::string& s_;
+  size_t p_ = 0;
+};
+
+// ---- registry ---------------------------------------------------------------------------------
+
+struct Node {
+  std::string name, cls;
+  std::vector<std::string> chain;
+  uint64_t id = 0;
+  int planes = 0;  // 1 IOService, 2 IODeviceTree
+  Value props;
+  int parent = -1;
+  std::vector<int> children;
+};
+
+std::vector<Node> g_nodes;
+int g_dt_root = -1;
+bool g_loaded = false;
+
+int add_node(const Value& v, int parent) {
+  int idx = static_cast<int>(g_nodes.size());
+  g_nodes.emplace_back();
+  Node n;
+  if (const Value* x = v.get("name")) n.name = x->s;
+  if (const Value* x = v.get("class")) n.cls = x->s;
+  if (const Value* x = v.get("chain"))
+    for (const auto& c : x->arr) n.chain.push_back(c.s);
+  if (const Value* x = v.get("id")) n.id = x->num;
+  if (const Value* x = v.get("planes")) n.planes = static_cast<int>(x->num);
+  if (const Value* x = v.get("props")) n.props = *x;
+  n.parent = parent;
+  g_nodes[idx] = std::move(n);
+  if (const Value* x = v.get("children"))
+    for (const auto& c : x->arr) {
+      int ci = add_node(c, idx);
+      g_nodes[idx].children.push_back(ci);
+    }
+  if (g_nodes[idx].name == "device-tree" && g_dt_root < 0) g_dt_root = idx;
+  return idx;
+}
+
+// The GPU, as Metal looks for it: an IOAcceleratorES that names the bundle in
+// /System/Library/Extensions to load and the device class in it (reims-vgpu's guest Metal
+// bundle). Published only where there is a GPU device (kernel/gpu.cpp): Metal takes the
+// hardware path in every process that finds one.
+void add_accelerator() {
+  if (!gpu::present()) return;
+  int platform = -1;
+  uint64_t top = 0;
+  for (size_t i = 0; i < g_nodes.size(); ++i) {
+    if (platform < 0 && g_nodes[i].cls == "AppleARMPE") platform = static_cast<int>(i);
+    if (g_nodes[i].id > top) top = g_nodes[i].id;
+  }
+  if (platform < 0) return;
+  auto str = [](const char* s) {
+    Value v;
+    v.t = Value::kString;
+    v.s = s;
+    return v;
+  };
+  Node n;
+  n.name = n.cls = "RgfxAccelerator";
+  n.chain = {"RgfxAccelerator", gpu::kServiceClass, "IOService", "IORegistryEntry", "OSObject"};
+  n.id = top + 1;
+  n.planes = 1;
+  n.props.t = Value::kDict;
+  n.props.dict = {{"IOClass", str("RgfxAccelerator")},
+                  {"IOProviderClass", str("IOResources")},
+                  {"IOMatchCategory", str(gpu::kServiceClass)},
+                  {"MetalPluginName", str("reims-graphics")},
+                  {"MetalPluginClassName", str("RgfxMetalDevice")}};
+  n.parent = platform;
+  g_nodes[platform].children.push_back(static_cast<int>(g_nodes.size()));
+  g_nodes.push_back(std::move(n));
+}
+
+void load() {
+  if (g_loaded) return;
+  g_loaded = true;
+  char hp[path::kMax];
+  path::resolve("/System/Library/Caches/idroid/registry.bin", true, hp);
+  int fd = open(hp, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    logf("ikernel: no IOKit registry at %s", hp);
+    g_nodes.emplace_back();
+    g_nodes[0].name = "Root";
+    g_nodes[0].cls = "IORegistryEntry";
+    g_nodes[0].planes = 3;
+    return;
+  }
+  std::vector<uint8_t> buf;
+  uint8_t tmp[65536];
+  ssize_t r;
+  while ((r = read(fd, tmp, sizeof tmp)) > 0) buf.insert(buf.end(), tmp, tmp + r);
+  close(fd);
+  Value root;
+  if (!BinParser(buf.data(), buf.size()).parse(&root)) fatal("IOKit registry: bad file");
+  add_node(root, -1);
+  add_accelerator();
+  ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
+}
+
+bool conforms(const Node& n, const std::string& cls) {
+  for (const auto& c : n.chain)
+    if (c == cls) return true;
+  return n.cls == cls;
+}
+
+int plane_bit(const std::string& plane) { return plane == "IODeviceTree" ? 2 : 1; }
+
+std::vector<int> children_in(int i, int bit) {
+  std::vector<int> r;
+  for (int c : g_nodes[i].children)
+    if (g_nodes[c].planes & bit) r.push_back(c);
+  return r;
+}
+
+bool name_matches(const Node& n, const std::string& want) {
+  if (n.name == want) return true;
+  // name@unit
+  size_t at = want.find('@');
+  if (at != std::string::npos && n.name == want.substr(0, at)) return true;
+  if (const Value* c = n.props.get("compatible")) {
+    const std::string& s = c->s;
+    for (size_t p = 0; p < s.size();) {
+      size_t e = s.find('\0', p);
+      if (e == std::string::npos) e = s.size();
+      if (s.compare(p, e - p, want) == 0) return true;
+      p = e + 1;
+    }
+  }
+  if (const Value* nm = n.props.get("name")) {
+    std::string s = nm->s;
+    while (!s.empty() && s.back() == 0) s.pop_back();
+    if (s == want) return true;
+  }
+  return false;
+}
+
+// "IODeviceTree:/chosen", "IOService:/D27AP/AppleMobileFileIntegrity", "IODeviceTree:chosen"
+int from_path(const std::string& path) {
+  std::string plane = "IOService", rest = path;
+  size_t colon = path.find(':');
+  if (colon != std::string::npos) {
+    plane = path.substr(0, colon);
+    rest = path.substr(colon + 1);
+  }
+  if (plane == "IOPower") {
+    // The power plane hangs services under IOPowerConnection objects, which are not
+    // published here: resolve the last component among the services.
+    std::string last = rest.substr(rest.rfind('/') + 1);
+    for (size_t k = 0; k < g_nodes.size(); ++k)
+      if ((g_nodes[k].planes & 1) && (g_nodes[k].name == last || g_nodes[k].cls == last))
+        return static_cast<int>(k);
+    return -1;
+  }
+  int bit = plane_bit(plane);
+  int cur = bit == 2 ? g_dt_root : 0;
+  if (cur < 0) return -1;
+  if (bit == 2 && !rest.empty() && rest[0] != '/') {
+    // an alias: /aliases/<name> holds the path
+    rest = "/" + rest;
+  }
+  size_t p = 0;
+  while (p < rest.size()) {
+    while (p < rest.size() && rest[p] == '/') ++p;
+    if (p >= rest.size()) break;
+    size_t e = rest.find('/', p);
+    std::string comp = rest.substr(p, e == std::string::npos ? std::string::npos : e - p);
+    p = e == std::string::npos ? rest.size() : e;
+    int found = -1;
+    for (int c : children_in(cur, bit))
+      if (name_matches(g_nodes[c], comp) || g_nodes[c].cls == comp) { found = c; break; }
+    if (found < 0) return -1;
+    cur = found;
+  }
+  return cur;
+}
+
+std::string path_of(int i, const std::string& plane) {
+  int bit = plane_bit(plane);
+  std::vector<std::string> comps;
+  int stop = bit == 2 ? g_dt_root : 0;
+  for (int c = i; c >= 0 && c != stop; c = g_nodes[c].parent) comps.push_back(g_nodes[c].name);
+  std::string r = plane + ":";
+  if (comps.empty()) return r + "/";
+  for (auto it = comps.rbegin(); it != comps.rend(); ++it) r += "/" + *it;
+  return r;
+}
+
+bool matches(int i, const Value& m);
+
+bool prop_match(const Node& n, const Value& want) {
+  for (const auto& kv : want.dict) {
+    const Value* have = n.props.get(kv.first.c_str());
+    if (!have || !equal(*have, kv.second)) return false;
+  }
+  return true;
+}
+
+bool matches(int i, const Value& m) {
+  const Node& n = g_nodes[i];
+  // A program kept from the GPU finds no accelerator, and Metal gives it no device.
+  if (n.cls == "RgfxAccelerator" && gpu::kept_from_here()) return false;
+  if (const Value* v = m.get("IOProviderClass"))
+    if (!conforms(n, v->s)) return false;
+  if (const Value* v = m.get("IOClass"))
+    if (!conforms(n, v->s)) return false;
+  if (const Value* v = m.get("IONameMatch")) {
+    bool any = false;
+    if (v->t == Value::kString) any = name_matches(n, v->s);
+    for (const auto& x : v->arr) any = any || name_matches(n, x.s);
+    if (!any) return false;
+  }
+  if (const Value* v = m.get("IOPropertyMatch")) {
+    if (v->t == Value::kDict && !prop_match(n, *v)) return false;
+    if (v->t == Value::kArray) {
+      bool any = false;
+      for (const auto& x : v->arr) any = any || prop_match(n, x);
+      if (!any) return false;
+    }
+  }
+  if (const Value* v = m.get("IOPropertyExistsMatch")) {
+    if (v->t == Value::kString && !n.props.get(v->s.c_str())) return false;
+  }
+  if (const Value* v = m.get("IOPathMatch"))
+    if (from_path(v->s) != i) return false;
+  if (const Value* v = m.get("IORegistryEntryID"))
+    if (v->num != n.id) return false;
+  if (const Value* v = m.get("IOParentMatch"))
+    if (n.parent < 0 || !matches(n.parent, *v)) return false;
+  if (const Value* v = m.get("IOResourceMatch")) {
+    int res = -1;
+    for (size_t k = 0; k < g_nodes.size(); ++k)
+      if (g_nodes[k].cls == "IOResources") res = static_cast<int>(k);
+    if (res < 0 || !g_nodes[res].props.get(v->s.c_str())) return false;
+    // the resource itself is published on IOResources
+  }
+  // Any other key is a property the entry must have with the same value (IOBSDNameMatching
+  // gives {"BSD Name": ...}, IOServiceMatching plus property keys, ...).
+  static const char* const kSpecial[] = {
+      "IOProviderClass", "IOClass", "IONameMatch", "IOPropertyMatch", "IOPropertyExistsMatch",
+      "IOPathMatch", "IORegistryEntryID", "IOParentMatch", "IOResourceMatch", "IOMatchCategory",
+      "IOProbeScore", "IOKitDebug", "IOUserClientClass", "IOMatchedPersonality", "IONameMatched",
+      "IOMatchedAtBoot", "IOServiceMatchDeferred"};
+  for (const auto& kv : m.dict) {
+    bool special = false;
+    for (const char* k : kSpecial) special = special || kv.first == k;
+    if (special) continue;
+    if (kv.first == "IOLocationMatch") return false;
+    const char* key = kv.first == "IOBSDName" ? "BSD Name" : kv.first.c_str();
+    const Value* have = n.props.get(key);
+    if (!have || !equal(*have, kv.second)) return false;
+  }
+  return true;
+}
+
+std::vector<int> match_all(const Value& m) {
+  std::vector<int> r;
+  for (size_t i = 0; i < g_nodes.size(); ++i)
+    if (matches(static_cast<int>(i), m)) r.push_back(static_cast<int>(i));
+  return r;
+}
+
+// ---- per-process objects ----------------------------------------------------------------------
+
+struct Iterator {
+  std::vector<int> items;
+  size_t pos = 0;
+};
+std::vector<Iterator> g_iters;
+struct Connection {
+  int node;
+  uint32_t type;
+};
+std::vector<Connection> g_conns;
+
+uint32_t object_port(int node) {
+  if (node < 0) return 0;
+  return ipc::kobject_port(Kobj::kIoObject, static_cast<uint64_t>(node));
+}
+
+uint32_t iterator_port(std::vector<int> items) {
+  g_iters.push_back({std::move(items), 0});
+  return ipc::kobject_port(Kobj::kIoIterator, g_iters.size() - 1);
+}
+
+// ---- request reading ----------------------------------------------------------------------
+
+class Reader {
+ public:
+  explicit Reader(const Request& rq) : p_(rq.data) {}
+  uint32_t u32() { uint32_t v; memcpy(&v, p_, 4); p_ += 4; return v; }
+  uint64_t u64() { uint64_t v; memcpy(&v, p_, 8); p_ += 8; return v; }
+  std::string cstr() {  // c_string[*:N]: offset, count, bytes (count includes the NUL)
+    u32();
+    uint32_t n = u32();
+    std::string s(reinterpret_cast<const char*>(p_), n);
+    p_ += (n + 3) & ~3u;
+    while (!s.empty() && s.back() == 0) s.pop_back();
+    return s;
+  }
+  std::string inband() {
+    uint32_t n = u32();
+    std::string s(reinterpret_cast<const char*>(p_), n);
+    p_ += (n + 3) & ~3u;
+    return s;
+  }
+  std::vector<uint64_t> scalars() {
+    uint32_t n = u32();
+    std::vector<uint64_t> v(n);
+    if (n) memcpy(v.data(), p_, n * 8ull);
+    p_ += n * 8ull;
+    return v;
+  }
+
+ private:
+  const uint8_t* p_;
+};
+
+bool parse_matching(const std::string& s, Value* m) {
+  if (!s.empty() && (static_cast<uint8_t>(s[0]) == 0xd3 || static_cast<uint8_t>(s[0]) == 0xd4))
+    return BinParser(reinterpret_cast<const uint8_t*>(s.data()), s.size()).parse(m);
+  return XmlParser(s).parse(m);
+}
+
+std::string describe(const Value& m) {
+  std::string x;
+  xml(x, m);
+  return x.size() > 300 ? x.substr(0, 300) + "..." : x;
+}
+
+// Property bytes as io_registry_entry_get_property_bytes returns them.
+bool prop_bytes(const Value& v, std::string* out) {
+  switch (v.t) {
+    case Value::kData: *out = v.s; return true;
+    case Value::kString: *out = v.s; out->push_back(0); return true;
+    case Value::kNumber: out->assign(reinterpret_cast<const char*>(&v.num), v.bits <= 32 ? 4 : 8); return true;
+    default: return false;
+  }
+}
+
+// OOL replies keep their bytes alive until the reply is copied (synchronously).
+std::vector<uint8_t> g_ool;
+
+void ool_reply(ReplySpec& out, const std::vector<uint8_t>& bytes) {
+  g_ool = bytes;
+  out.has_ool = true;
+  out.ool = g_ool.data();
+  out.ool_len = static_cast<uint32_t>(g_ool.size());
+}
+
+// The display. A swap makes a surface the front buffer: the framebuffer holds it (it
+// stays mapped) until another takes its place, and the panel link reads it when it has
+// something to send, as a panel scans out the buffer it is given: not once per swap
+// (backboardd swaps sixty times a second, mostly the same picture).
+struct FrontBuffer {
+  std::mutex lock;  // its fields
+  uint32_t id = 0;
+  hostlink::Picture picture{};
+};
+FrontBuffer g_front;
+// The surface a thread of the link reads: held for the read, so its pages stay.
+thread_local uint32_t t_front_read = 0;
+
+// The link's read of the front buffer. It holds the surface, not the front buffer's lock:
+// making the pixels current may wait for the GPU, whose work on the surface may wait for a
+// swap to be shown, and showing one takes the lock. (So a swap may come meanwhile, and what
+// is read is then a later picture of that surface: one that was or will be on the screen.)
+bool front_lock(hostlink::Picture* out) {
+  uint32_t id;
+  {
+    std::lock_guard<std::mutex> hold(g_front.lock);
+    id = g_front.id;
+    iosurface::Props lay;
+    void* base = nullptr;
+    if (!id || !iosurface::hold(id, &lay, &base)) return false;
+    *out = g_front.picture;
+  }
+  t_front_read = id;
+  // (Where the GPU works on the surface in place, its pixels are made current first.)
+  iosurface::cpu_reads(id);
+  return true;
+}
+void front_unlock() {
+  if (t_front_read) iosurface::unhold(t_front_read);
+  t_front_read = 0;
+}
+
+// Whether the last swap went to the screen as the GPU's own picture (the host's display link),
+// so the panel link has nothing to read of it.
+std::atomic<bool> g_front_on_host{false};
+
+// `*copied` (with by_host): the host's display holds the picture in a buffer of its own, and
+// reads the surface no more.
+void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* copied = nullptr) {
+  if (copied) *copied = false;
+  if (surface_id != g_front.id) {
+    iosurface::Props lay;
+    void* base = nullptr;
+    if (!iosurface::hold(surface_id, &lay, &base)) {
+      ILOG(kMissing, "framebuffer: swap %u names surface %u, which does not exist", swap_id, surface_id);
+      return;
+    }
+    uint32_t w = static_cast<uint32_t>(lay.width), h = static_cast<uint32_t>(lay.height);
+    if (!w || !h || w > 8192 || h > 8192 || lay.bytes_per_element != 4) {
+      ILOG(kMissing, "framebuffer: swap %u surface %u is %ux%u with %u bytes per element", swap_id, surface_id, w, h,
+           lay.bytes_per_element);
+      iosurface::unhold(surface_id);
+      return;
+    }
+    uint32_t old;
+    {
+      std::lock_guard<std::mutex> hold(g_front.lock);
+      old = g_front.id;
+      g_front.id = surface_id;
+      g_front.picture = {static_cast<const uint8_t*>(base), w, h, lay.bytes_per_row};
+    }
+    if (old) iosurface::unhold(old);
+  }
+  hostlink::set_scanout(front_lock, front_unlock);
+  // The GPU's picture, where the host shows those: the surface's pages are not read at all.
+  const bool on_host = by_host && gpu::present_surface(surface_id, copied);
+  g_front_on_host.store(on_host);
+  if (!on_host) hostlink::changed();
+}
+
+// A swap names, for each layer, a shared event to wait on and one to signal: the GPU's work
+// on the layer's surface gives the first its value once the picture is in it, and the
+// display gives the second its value once the surface is off the glass, which is what the
+// compositor's next frame into that surface waits for (QuartzCore's CA::shared_event_submit
+// and IOMobileFramebuffer.framework's kern_SwapSetEventWait and kern_SwapSetEventSignal;
+// measured: its third frame waits for the first surface's event to reach the value its
+// first swap named). A phone's framebuffer driver does both in the kernel. Here a thread of
+// the process that swaps does, in the swaps' order, so SwapEnd returns at once as the
+// driver's does; the events are the GPU's (kernel/gpu.h), a port of theirs a kernel object.
+struct SwapEvent {
+  uint64_t name;  // the event's port's
+  uint64_t value;
+};
+struct Swap {
+  uint32_t id = 0;
+  uint32_t surface = 0;
+  std::vector<SwapEvent> waits, signals;
+  uint64_t queued_ms = 0;  // when SwapEnd gave it (--log frames)
+  bool blank = false;      // no swap: the panel is turned off, and shows no surface
+};
+// How long a swap waits for its picture before it is shown as it is.
+constexpr uint32_t kSwapWaitMs = 1000;
+
+std::mutex g_swaps_lock;
+std::condition_variable g_swaps_changed;
+std::deque<Swap> g_swaps;
+int g_swaps_pid = 0;  // the process whose thread shows them
+
+uint64_t frames_now_ms() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000 + static_cast<uint64_t>(ts.tv_nsec) / 1000000;
+}
+
+// --log frames: once a second while swaps come, how many were shown, and how long they stood
+// behind the swaps before them and then waited for their pictures (mean and longest).
+void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
+  static uint64_t since = 0, shown = 0, queued = 0, waited = 0, longest = 0, last_queued = 0, last_shown = 0;
+  // Each swap of the second as "a+b": the milliseconds from the swap before's SwapEnd to its
+  // own, and from its own SwapEnd until it was shown; '<' before one given before the swap
+  // before it was shown (the compositor a frame ahead of the display).
+  static char each[900];
+  static int each_len = 0;
+  const uint64_t now = frames_now_ms();
+  if (!since) since = now;
+  ++shown;
+  queued += taken_ms - queued_ms;
+  waited += now - taken_ms;
+  if (now - taken_ms > longest) longest = now - taken_ms;
+  if (each_len < 880)
+    each_len += snprintf(each + each_len, sizeof each - each_len, " %s%llu+%llu", queued_ms < last_shown ? "<" : "",
+                         (unsigned long long)(last_queued ? queued_ms - last_queued : 0),
+                         (unsigned long long)(now - queued_ms));
+  last_queued = queued_ms, last_shown = now;
+  if (now - since < 1000) return;
+  logf("frames: %llu swaps in %llu ms; behind others %llu ms, for the picture %llu ms each (longest %llu);%s",
+       (unsigned long long)shown, (unsigned long long)(now - since), (unsigned long long)(queued / shown),
+       (unsigned long long)(waited / shown), (unsigned long long)longest, each);
+  each_len = 0, each[0] = 0;
+  since = now, shown = queued = waited = longest = 0;
+}
+
+void* show_swaps(void*) {
+  std::vector<SwapEvent> shown;  // the signals of the swap on the glass
+  bool settle = false;
+  for (;;) {
+    Swap swap;
+    {
+      std::unique_lock<std::mutex> hold(g_swaps_lock);
+      while (g_swaps.empty()) {
+        if (!settle) {
+          g_swaps_changed.wait(hold);
+        } else if (g_swaps_changed.wait_for(hold, std::chrono::milliseconds(100)) == std::cv_status::timeout) {
+          // The last swap's picture is whole by now, where its event came before its copy.
+          // (And one the GPU's host shows itself is read once it stands still, by a client
+          // of the panel link that takes those: a tool's screenshot.)
+          settle = false;
+          hold.unlock();
+          hostlink::changed(g_front_on_host.load());
+          hold.lock();
+        }
+      }
+      swap = std::move(g_swaps.front());
+      g_swaps.pop_front();
+    }
+    if (swap.blank) {
+      // The GPU's host shows the surface no longer, so the compositor may let go of it.
+      if (g_front_on_host.exchange(false)) gpu::present_surface(0);
+      continue;
+    }
+    const uint64_t taken_ms = frames_now_ms();
+    for (const SwapEvent& e : swap.waits)
+      if (!gpu::event_wait(e.name, e.value, kSwapWaitMs))
+        ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
+             (unsigned long long)e.name, (unsigned long long)e.value);
+    bool copied = false;
+    if (swap.surface) present(swap.id, swap.surface, true, &copied);
+    if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ms);
+    // The surfaces of the swap before are off the glass.
+    for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
+    shown = std::move(swap.signals);
+    // And this swap's own, where the screen shows a copy of it the host's display made: a
+    // phone's panel scans the surface out until the next swap, this one does not. The
+    // compositor has two surfaces, and draws its next frame into the one the swap before
+    // showed; freed only as this swap is shown, that frame could not start on the GPU until
+    // this one's picture was whole, and the GPU stood idle between frames. Freed here, the
+    // next frame is on the GPU's queue behind this one's.
+    if (copied) {
+      for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
+      shown.clear();
+    }
+    settle = true;
+  }
+  return nullptr;
+}
+
+// The panel is turned off: after the swaps given so far, it shows no surface.
+void swaps_blank() {
+  std::lock_guard<std::mutex> hold(g_swaps_lock);
+  if (g_swaps_pid != getpid()) return;  // no swap of this process went to the GPU's host
+  Swap blank;
+  blank.blank = true;
+  g_swaps.push_back(std::move(blank));
+  g_swaps_changed.notify_one();
+}
+
+// The event a port of the caller's names in a swap's state: 0 where it is none of the GPU's.
+uint64_t swap_event_name(uint32_t port) {
+  uint64_t data = 0;
+  if (!port || ipc::kobject_of(port, &data) != Kobj::kIoConnect || !(data & gpu::kEventPortTag)) return 0;
+  return data & ~gpu::kEventPortTag;
+}
+
+void swap_end(Swap swap) {
+  std::unique_lock<std::mutex> hold(g_swaps_lock);
+  if (g_swaps_pid != getpid()) {
+    // No thread of this process shows swaps (yet, or it was a fork's parent's).
+    if (swap.waits.empty() && swap.signals.empty()) {
+      hold.unlock();
+      if (swap.surface) present(swap.id, swap.surface);
+      return;
+    }
+    g_swaps.clear();
+    pthread_t thread;
+    if (create_host_thread(&thread, nullptr, show_swaps, nullptr) != 0) {
+      logf("ikernel: no thread for the display's swaps (errno %d)", errno);
+      hold.unlock();
+      if (swap.surface) present(swap.id, swap.surface);
+      return;
+    }
+    pthread_detach(thread);
+    g_swaps_pid = getpid();
+  }
+  swap.queued_ms = frames_now_ms();
+  g_swaps.push_back(std::move(swap));
+  g_swaps_changed.notify_all();
+}
+
+}  // namespace
+
+void reset_after_fork() {
+  // Held, perhaps, by a thread that is not here; the swaps in it are the parent's to show.
+  new (&g_swaps_lock) std::mutex();
+  new (&g_swaps_changed) std::condition_variable();
+  g_swaps.clear();
+  g_swaps_pid = 0;
+}
+
+namespace {
+
+// ---- input: the touch sensor and the buttons -------------------------------------------------
+//
+// IOHIDEventServices, as IOHIDFamily's event drivers are to user space: the client
+// (IOHIDEventServicePlugin in the HID event system, backboardd) opens a user client of
+// type 'esuc', maps the service's event queue (an IODataQueue) and gives a port that is
+// sent a message when the queue goes from empty to not. Each queue entry is one
+// IOHIDEvent with its children as IOHIDEventCreateWithBytes reads it from a queue: per
+// event a header (u64 timestamp, u64 sender, u32 options, u32 attribute length, u32
+// event count) and its data, a child after its parent (tests/guest/hidparse.c checks the
+// layout against the firmware). What happens to the sensor and the buttons comes from
+// the host over the panel link.
+
+constexpr uint32_t kHidEventServiceClientType = 0x65737563;  // 'esuc'
+constexpr uint32_t kHidQueueBytes = 0x10000;                // the whole mapping
+// IODataQueueMemory: u32 queueSize, u32 head, u32 tail, entries (u32 size, data). After
+// the queue an IODataQueueAppendix (u32 version, mach_msg_header_t) the client ignores.
+constexpr uint32_t kHidQueueSize = kHidQueueBytes - 12 - 28;
+constexpr uint32_t kUsagePageConsumer = 0x0C, kUsagePageDigitizer = 0x0D;
+
+struct HidService {
+  int node = -1;
+  uint32_t usage_page = 0;       // PrimaryUsagePage: which of the host's events it reports
+  uint32_t* queue = nullptr;     // mapped in the guest (this process is its only client)
+  uint32_t notify_port = 0;      // the client's receive right, by name
+};
+std::mutex g_hid_lock;
+std::vector<HidService> g_hid;   // the services with a client
+struct { bool down; float x, y; } g_fingers[5];
+
+// The service of a node (made on first use), or of a usage page. Lock held.
+HidService* hid_service(int node) {
+  for (auto& h : g_hid)
+    if (h.node == node) return &h;
+  HidService h;
+  h.node = node;
+  if (const Value* v = g_nodes[node].props.get("PrimaryUsagePage")) h.usage_page = static_cast<uint32_t>(v->num);
+  g_hid.push_back(h);
+  return &g_hid.back();
+}
+
+HidService* hid_service_for_page(uint32_t page) {
+  for (auto& h : g_hid)
+    if (h.usage_page == page) return &h;
+  return nullptr;
+}
+
+uint64_t mach_time_now() {
+  uint64_t t, off;
+  asm volatile("isb; mrs %0, cntvct_el0" : "=r"(t));
+  memcpy(&off, reinterpret_cast<void*>(vm::kCommpage + 0x88), 8);
+  return t + off;
+}
+
+// The mach time of a moment of the host's monotonic clock, for an input event that says
+// when it happened (0, or a time that cannot be one: now). Never before the one given
+// last: an event queue's times do not go back. Lock held.
+uint64_t g_input_time = 0;
+uint64_t mach_time_of(uint64_t host_ns) {
+  uint64_t at = mach_time_now();
+  if (host_ns) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now_ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+    uint64_t rate;
+    asm volatile("mrs %0, cntfrq_el0" : "=r"(rate));
+    // An app that was held up hands on what it has late: a quarter of a second is believed.
+    if (host_ns <= now_ns && now_ns - host_ns < 250000000ull) at -= (now_ns - host_ns) * rate / 1000000000ull;
+  }
+  if (at < g_input_time) at = g_input_time;
+  g_input_time = at;
+  return at;
+}
+
+// --log frames: once a second while a finger moves, how its samples were spaced as they
+// arrived and as the times they carry say (the link's 'IDTM'): how many came within a
+// millisecond of the one before, and the longest gap. Lock held.
+void touches_note(uint64_t arrived, uint64_t stamped) {
+  static uint64_t since = 0, moves = 0, last[2], close[2], longest[2];
+  uint64_t rate;
+  asm volatile("mrs %0, cntfrq_el0" : "=r"(rate));
+  const uint64_t at[2] = {arrived, stamped};
+  if (moves && arrived - last[0] > rate / 4) moves = 0;  // another touch: its first sample has no gap
+  if (!moves) since = arrived, close[0] = close[1] = longest[0] = longest[1] = 0;
+  for (int k = 0; k < 2; ++k) {
+    const uint64_t gap = moves ? (at[k] - last[k]) * 1000000 / rate : 0;  // microseconds
+    if (moves && gap < 1000) ++close[k];
+    if (gap > longest[k]) longest[k] = gap;
+    last[k] = at[k];
+  }
+  ++moves;
+  if (arrived - since < rate) return;
+  logf("touches: %llu moves in %llu ms; as they arrived %llu within 1 ms of the one before, longest gap %.1f ms; "
+       "by their times %llu, %.1f ms",
+       (unsigned long long)moves, (unsigned long long)((arrived - since) * 1000 / rate), (unsigned long long)close[0],
+       longest[0] / 1000.0, (unsigned long long)close[1], longest[1] / 1000.0);
+  moves = 0;
+}
+
+// IOSharedDataQueue::enqueue. Lock held.
+void hid_enqueue(HidService& d, const void* data, uint32_t size) {
+  if (!d.queue) return;
+  uint32_t head = __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE);
+  uint32_t tail = __atomic_load_n(&d.queue[2], __ATOMIC_ACQUIRE);
+  uint8_t* entries = reinterpret_cast<uint8_t*>(d.queue + 3);
+  uint32_t entry = size + 4, new_tail;
+  if (tail >= head) {
+    if (tail + entry <= kHidQueueSize) {
+      memcpy(entries + tail, &size, 4);
+      memcpy(entries + tail + 4, data, size);
+      new_tail = tail + entry;
+    } else if (head > entry) {  // wraps: the size at the old tail tells the reader so
+      memcpy(entries, &size, 4);
+      if (kHidQueueSize - tail >= 4) memcpy(entries + tail, &size, 4);
+      memcpy(entries + 4, data, size);
+      new_tail = entry;
+    } else {
+      return;  // full: the event is lost
+    }
+  } else if (head - tail > entry) {
+    memcpy(entries + tail, &size, 4);
+    memcpy(entries + tail + 4, data, size);
+    new_tail = tail + entry;
+  } else {
+    return;
+  }
+  __atomic_store_n(&d.queue[2], new_tail, __ATOMIC_RELEASE);
+  if (tail == __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE) && d.notify_port) {
+    // Data available: an empty message to the notification port.
+    uint32_t msg[6] = {20 /*MAKE_SEND*/, 24, d.notify_port, 0, 0, 0};
+    ipc::kernel_send(d.notify_port, 20, reinterpret_cast<const uint8_t*>(msg), sizeof msg);
+  }
+}
+
+struct HidEventHeader {
+  uint64_t timestamp, sender;
+  uint32_t options, attribute_length, event_count;
+} __attribute__((packed));
+
+struct HidDigitizerEventData {  // IOHIDDigitizerEventData, 160 bytes
+  uint32_t size, type, options;
+  uint8_t depth, reserved[3];
+  double x, y, z;  // 0..1 across the surface
+  uint32_t transducer_index, transducer_type, identity, event_mask, child_event_mask, button_mask;
+  double tip_pressure, barrel_pressure, twist;
+  uint32_t orientation_type, pad;
+  double quality, density, irregularity, major_radius, minor_radius, accuracy;
+  uint32_t generation, will_update_mask, did_update_mask, pad2;
+};
+static_assert(sizeof(HidDigitizerEventData) == 160);
+
+struct HidKeyboardEventData {  // IOHIDKeyboardEventData, 32 bytes
+  uint32_t size, type, options;
+  uint8_t depth, reserved[3];
+  uint16_t usage_page, usage;
+  uint32_t down, flags, press_count;
+};
+static_assert(sizeof(HidKeyboardEventData) == 32);
+
+constexpr uint32_t kHidOptAbsolute = 1;
+
+// A touch becomes what a digitizer driver reports: a hand event (the collection) with one
+// finger event per contact.
+void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, float y, uint64_t time_ns) {
+  if (finger >= 5 || phase > 2) return;
+  auto& f = g_fingers[finger];
+  if ((phase == 0) == f.down) return;  // a second down, or a move or up with no contact
+  f.x = x < 0 ? 0 : x > 1 ? 1 : x;
+  f.y = y < 0 ? 0 : y > 1 ? 1 : y;
+  f.down = phase != 2;
+  enum : uint32_t { kRange = 1, kTouch = 2, kPosition = 4, kFromEdgeTip = 1u << 11 };  // kIOHIDDigitizerEvent*
+  constexpr uint32_t kOptRange = 1u << 16, kOptTouch = 1u << 17, kOptDisplayIntegrated = 1u << 19;
+  constexpr uint32_t kDigitizer = 11, kHand = 3, kFinger = 2;
+  uint32_t change = phase == 1 ? kPosition : (kRange | kTouch);
+  // A contact that begins at the rim of the sensor is a finger coming in over the edge
+  // of the glass; the sensor says so, and edge swipes (Home, Control Center, back) are
+  // only recognized for touches that began that way. 2 mm of the panel count as the rim.
+  constexpr float kRimX = 2.0f / 25.4f * kPanelPpi / kPanelWidth, kRimY = 2.0f / 25.4f * kPanelPpi / kPanelHeight;
+  if (phase == 0 && (f.x < kRimX || f.x > 1 - kRimX || f.y < kRimY || f.y > 1 - kRimY)) change |= kFromEdgeTip;
+  bool any = false;
+  for (auto& g : g_fingers) any |= g.down;
+
+  struct Element {
+    HidEventHeader h;
+    HidDigitizerEventData e;
+  } __attribute__((packed));
+  Element q[6] = {};
+  HidEventHeader head{};
+  const uint64_t arrived = mach_time_now();
+  head.timestamp = mach_time_of(time_ns);
+  if (phase == 1 && log_on(Log::kFrames)) touches_note(arrived, head.timestamp);
+  head.sender = g_nodes[d.node].id;
+  head.options = kHidOptAbsolute | (any ? kOptRange | kOptTouch : 0);
+  HidDigitizerEventData hand{};
+  hand.size = sizeof hand;
+  hand.type = kDigitizer;
+  hand.options = head.options | kOptDisplayIntegrated;
+  hand.x = f.x;
+  hand.y = f.y;
+  hand.transducer_type = kHand;
+  hand.event_mask = change & ~kFromEdgeTip;
+  uint32_t n = 1;
+  for (uint32_t k = 0; k < 5; ++k) {
+    auto& g = g_fingers[k];
+    bool changed = k == finger;
+    if (!g.down && !changed) continue;
+    HidDigitizerEventData e{};
+    e.size = sizeof e;
+    e.type = kDigitizer;
+    e.options = kHidOptAbsolute | (g.down ? kOptRange | kOptTouch : 0);
+    e.depth = 1;
+    e.x = g.x;
+    e.y = g.y;
+    e.transducer_index = k + 1;
+    e.transducer_type = kFinger;
+    e.identity = k + 2;
+    e.event_mask = changed ? change : 0;
+    e.orientation_type = 2;  // quality: the values the firmware gives a finger event
+    e.quality = e.density = e.irregularity = 1.0;
+    e.major_radius = e.minor_radius = 5.0;
+    hand.child_event_mask |= e.event_mask;
+    q[n].h = head;
+    q[n].h.options = e.options;
+    q[n++].e = e;
+  }
+  q[0].h = head;
+  q[0].e = hand;
+  for (uint32_t k = 0; k < n; ++k) q[k].h.event_count = n;
+  hid_enqueue(d, q, n * static_cast<uint32_t>(sizeof(Element)));
+}
+
+// A button is a key of the consumer page (0x30 power: the side button, 0xE9 and 0xEA
+// volume), down or up.
+void key_from_host(HidService& d, uint32_t usage_page, uint32_t usage, bool down) {
+  struct {
+    HidEventHeader h;
+    HidKeyboardEventData e;
+  } __attribute__((packed)) q{};
+  q.h.timestamp = mach_time_of(0);
+  q.h.sender = g_nodes[d.node].id;
+  q.h.options = kHidOptAbsolute;
+  q.h.event_count = 1;
+  q.e.size = sizeof q.e;
+  q.e.type = 3;  // keyboard
+  q.e.options = kHidOptAbsolute;
+  q.e.usage_page = static_cast<uint16_t>(usage_page);
+  q.e.usage = static_cast<uint16_t>(usage);
+  q.e.down = down;
+  q.e.press_count = 1;
+  hid_enqueue(d, &q, sizeof q);
+}
+
+void input_from_host(const hostlink::Input& in) {
+  std::lock_guard<std::mutex> hold(g_hid_lock);
+  if (in.kind == hostlink::Input::kTouch) {
+    if (HidService* d = hid_service_for_page(kUsagePageDigitizer)) touch_from_host(*d, in.a, in.b, in.x, in.y, in.time_ns);
+  } else if (in.kind == hostlink::Input::kKey) {
+    if (HidService* d = hid_service_for_page(kUsagePageConsumer)) key_from_host(*d, in.a >> 16, in.a & 0xffff, in.b != 0);
+  }
+}
+
+// User clients: services that accept io_connect_method without doing anything need a
+// class name here; the rest answer kIOReturnUnsupported.
+// Accepting clients answer success with zeroed outputs of the sizes asked for.
+bool accepting(const std::string& cls) {
+  return cls == "AppleMobileFileIntegrity" || cls == "IOKitDiagnostics" || cls == "AppleSEPManager" ||
+         cls == "AppleKeyStore" || cls == "IOPMrootDomain" || cls == "IOMobileFramebufferShim";
+}
+
+// The layout properties of an IOSurface creation dictionary.
+uint64_t num_of(const Value& d, const char* key) {
+  const Value* v = d.get(key);
+  return v && v->t == Value::kNumber ? v->num : 0;
+}
+
+bool surface_props(const std::string& ser, iosurface::Props* p) {
+  Value d;
+  if (!parse_matching(ser, &d) || d.t != Value::kDict) return false;
+  *p = {};
+  p->width = num_of(d, "IOSurfaceWidth");
+  p->height = num_of(d, "IOSurfaceHeight");
+  p->bytes_per_row = num_of(d, "IOSurfaceBytesPerRow");
+  p->alloc_size = num_of(d, "IOSurfaceAllocSize");
+  p->pixel_format = static_cast<uint32_t>(num_of(d, "IOSurfacePixelFormat"));
+  p->cache_mode = static_cast<uint32_t>(num_of(d, "IOSurfaceCacheMode"));
+  p->bytes_per_element = static_cast<uint16_t>(num_of(d, "IOSurfaceBytesPerElement"));
+  p->element_width = static_cast<uint8_t>(num_of(d, "IOSurfaceElementWidth"));
+  p->element_height = static_cast<uint8_t>(num_of(d, "IOSurfaceElementHeight"));
+  if (const Value* planes = d.get("IOSurfacePlaneInfo"); planes && planes->t == Value::kArray) {
+    for (const Value& pl : planes->arr) {
+      if (p->plane_count >= 4 || pl.t != Value::kDict) break;
+      iosurface::Plane& o = p->planes[p->plane_count++];
+      o.width = num_of(pl, "IOSurfacePlaneWidth");
+      o.height = num_of(pl, "IOSurfacePlaneHeight");
+      o.offset = num_of(pl, "IOSurfacePlaneOffset");
+      o.bytes_per_row = num_of(pl, "IOSurfacePlaneBytesPerRow");
+      o.size = num_of(pl, "IOSurfacePlaneSize");
+      o.bytes_per_element = static_cast<uint16_t>(num_of(pl, "IOSurfacePlaneBytesPerElement"));
+      o.element_width = static_cast<uint8_t>(num_of(pl, "IOSurfacePlaneElementWidth"));
+      o.element_height = static_cast<uint8_t>(num_of(pl, "IOSurfacePlaneElementHeight"));
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+bool disk_node(const char* name, bool* raw, uint32_t* rdev) {
+  *raw = name[0] == 'r';
+  if (*raw) ++name;
+  if (strncmp(name, "disk", 4) != 0) return false;
+  load();
+  for (const Node& n : g_nodes) {
+    // The media object: the node with the device number (drivers above it repeat the name).
+    const Value* bsd = n.props.get("BSD Name");
+    const Value* major = n.props.get("BSD Major");
+    const Value* minor = n.props.get("BSD Minor");
+    if (!bsd || bsd->s != name || !major || !minor) continue;
+    *rdev = static_cast<uint32_t>(major->num << 24 | minor->num);
+    return true;
+  }
+  return false;
+}
+
+uint64_t user_client_trap(const uint64_t* a) {
+  load();
+  uint64_t data = 0;
+  if (ipc::kobject_of(static_cast<uint32_t>(a[0]), &data) != Kobj::kIoConnect || data >= g_conns.size())
+    return static_cast<uint32_t>(kIOReturnBadArgument);
+  const std::string& cls = g_nodes[g_conns[data].node].cls;
+  if (cls == "IOSurfaceRoot") return iosurface::trap(static_cast<uint32_t>(a[1]), a + 2);
+  ILOG(kMissing, "IOConnectTrap %s index %llu", cls.c_str(), (unsigned long long)a[1]);
+  return static_cast<uint32_t>(kIOReturnUnsupported);
+}
+
+bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+  load();
+  Reader rd(rq);
+  int node = kind == Kobj::kIoObject ? static_cast<int>(rq.kobj_data) : -1;
+  if (node >= static_cast<int>(g_nodes.size())) node = -1;
+  auto need_node = [&]() {
+    if (node < 0) { out.ret = kIOReturnBadArgument; return false; }
+    return true;
+  };
+  switch (rq.id) {
+    case 2877: {  // io_server_version
+      out.u64(0x0000000013480000ull);
+      return true;
+    }
+    case 2800: {  // io_object_get_class
+      if (kind == Kobj::kIoIterator) { out.cstr("IOUserIterator", 15); return true; }
+      if (kind == Kobj::kIoConnect) { out.cstr("IOUserClient", 13); return true; }
+      if (!need_node()) return true;
+      const std::string& c = g_nodes[node].cls;
+      out.cstr(c.c_str(), c.size() + 1);
+      return true;
+    }
+    case 2801: {  // io_object_conforms_to
+      std::string cls = rd.cstr();
+      out.u32(node >= 0 && conforms(g_nodes[node], cls) ? 1 : 0);
+      return true;
+    }
+    case 2860: {  // io_object_get_superclass(main, obj_name)
+      std::string cls = rd.cstr();
+      std::string sup;
+      for (const auto& nd : g_nodes)
+        for (size_t k = 0; k + 1 < nd.chain.size(); ++k)
+          if (nd.chain[k] == cls) { sup = nd.chain[k + 1]; break; }
+      if (sup.empty()) { out.ret = kIOReturnNotFound; return true; }
+      out.cstr(sup.c_str(), sup.size() + 1);
+      return true;
+    }
+    case 2802: {  // io_iterator_next
+      int item = -1;
+      if (kind == Kobj::kIoIterator && rq.kobj_data < g_iters.size()) {
+        Iterator& it = g_iters[rq.kobj_data];
+        if (it.pos < it.items.size()) item = it.items[it.pos++];
+      }
+      out.ports.push_back(object_port(item));
+      return true;
+    }
+    case 2803:  // io_iterator_reset
+      if (kind == Kobj::kIoIterator && rq.kobj_data < g_iters.size()) g_iters[rq.kobj_data].pos = 0;
+      return true;
+    case 2834:  // io_iterator_is_valid
+      out.u32(1);
+      return true;
+    case 2844: case 2882: {  // io_service_match_property_table(_bin): does this entry match?
+      if (!need_node()) return true;
+      std::string ms = rq.id == 2844 ? rd.cstr() : rd.inband();
+      Value m;
+      if (!parse_matching(ms, &m)) { out.ret = kIOReturnBadArgument; return true; }
+      out.u32(matches(node, m) ? 1 : 0);
+      return true;
+    }
+    case 2873: case 2804: case 2880: case 2881: {
+      // get_matching_service(s): XML c_string (2873/2804) or binary inband (2880/2881)
+      std::string ms = (rq.id == 2873 || rq.id == 2804) ? rd.cstr() : rd.inband();
+      Value m;
+      if (!parse_matching(ms, &m)) { out.ret = kIOReturnBadArgument; return true; }
+      std::vector<int> found = match_all(m);
+      ILOG(kMissing, "IOKit match %s -> %zu", describe(m).c_str(), found.size());
+      if (rq.id == 2873 || rq.id == 2880) out.ports.push_back(object_port(found.empty() ? -1 : found[0]));
+      else out.ports.push_back(iterator_port(found));
+      return true;
+    }
+    case 2883: case 2884: case 2849: case 2868: {  // io_service_add_notification(_bin, _64): current matches
+      std::string type = rd.cstr();
+      std::string ms = (rq.id == 2849 || rq.id == 2868) ? rd.cstr() : rd.inband();
+      Value m;
+      std::vector<int> found;
+      if (parse_matching(ms, &m) && (type == "IOServiceFirstPublish" || type == "IOServicePublish" ||
+                                     type == "IOServiceFirstMatch" || type == "IOServiceMatched"))
+        found = match_all(m);
+      ILOG(kMissing, "IOKit notification %s %s -> %zu", type.c_str(), describe(m).c_str(), found.size());
+      out.ports.push_back(iterator_port(found));
+      return true;
+    }
+    case 2850: case 2869:  // io_service_add_interest_notification(_64)
+      // The notification object: nothing here changes state, so it never fires. A null
+      // object reads as a failure (IORegisterForSystemPower's callers give up).
+      out.ports.push_back(iterator_port({}));
+      return true;
+    case 2809: {  // io_registry_entry_from_path
+      std::string p = rd.cstr();
+      int i = from_path(p);
+      ILOG(kMissing, "IOKit path %s -> %d", p.c_str(), i);
+      out.ports.push_back(object_port(i));
+      return true;
+    }
+    case 2827:  // io_registry_get_root_entry
+      out.ports.push_back(object_port(0));
+      return true;
+    case 2887: {  // io_device_tree_entry_exists_with_name
+      std::string nm = rd.cstr();
+      bool any = false;
+      for (const auto& nd : g_nodes)
+        if ((nd.planes & 2) && nd.name == nm) any = true;
+      out.u32(any);
+      return true;
+    }
+    case 2810: case 2843: {  // get_name(_in_plane)
+      if (!need_node()) return true;
+      const std::string& nm = g_nodes[node].name;
+      out.cstr(nm.c_str(), nm.size() + 1);
+      return true;
+    }
+    case 2854: {  // io_registry_entry_get_location_in_plane(plane): position among siblings
+      if (!need_node()) return true;
+      std::string plane = rd.cstr();
+      int parent = g_nodes[node].parent;
+      if (parent < 0) { out.ret = kIOReturnNotFound; return true; }
+      std::vector<int> sib = children_in(parent, plane_bit(plane));
+      size_t k = 0;
+      while (k < sib.size() && sib[k] != node) ++k;
+      char loc[16];
+      snprintf(loc, sizeof loc, "%zu", k + 1);
+      out.cstr(loc, strlen(loc) + 1);
+      return true;
+    }
+    case 2826: {  // io_registry_entry_get_path(plane)
+      if (!need_node()) return true;
+      std::string p = path_of(node, rd.cstr());
+      out.cstr(p.c_str(), p.size() + 1);
+      return true;
+    }
+    case 2829: {  // io_registry_entry_in_plane
+      std::string plane = rd.cstr();
+      out.u32(node >= 0 && (g_nodes[node].planes & plane_bit(plane)) ? 1 : 0);
+      return true;
+    }
+    case 2871:  // io_registry_entry_get_registry_entry_id
+      out.u64(node >= 0 ? g_nodes[node].id : 0);
+      return true;
+    case 2813: case 2814: case 2833: case 2806: {
+      // child / parent iterator (plane), create_iterator(plane, options), registry_create_iterator
+      std::string plane = rd.cstr();
+      int bit = plane_bit(plane);
+      std::vector<int> items;
+      if (rq.id == 2813 && node >= 0) items = children_in(node, bit);
+      if (rq.id == 2814 && node >= 0 && g_nodes[node].parent >= 0) items.push_back(g_nodes[node].parent);
+      if (rq.id == 2833 || rq.id == 2806) {
+        uint32_t options = rd.u32();
+        int start = rq.id == 2806 ? (bit == 2 ? g_dt_root : 0) : node;
+        if (start >= 0) {
+          std::vector<int> stack = children_in(start, bit);
+          while (!stack.empty()) {
+            int c = stack.front();
+            stack.erase(stack.begin());
+            items.push_back(c);
+            if (options & 1)
+              for (int k : children_in(c, bit)) stack.push_back(k);
+          }
+        }
+      }
+      out.ports.push_back(iterator_port(items));
+      return true;
+    }
+    case 2812: {  // io_registry_entry_get_property_bytes(name, dataCnt)
+      if (!need_node()) return true;
+      std::string nm = rd.cstr();
+      uint32_t cap = rd.u32();
+      const Value* v = g_nodes[node].props.get(nm.c_str());
+      std::string bytes;
+      if (!v || !prop_bytes(*v, &bytes)) { out.ret = v ? kIOReturnBadArgument : kIOReturnNotFound; return true; }
+      if (bytes.size() > cap) bytes.resize(cap);
+      out.inband(bytes.data(), static_cast<uint32_t>(bytes.size()));
+      return true;
+    }
+    case 2805: case 2879: case 2889: case 2855: {
+      // get_property (XML, by name), get_property_bin(plane, name, options),
+      // get_property_bin_buf(plane, name, options, buf, bufsize), get_property_recursively
+      if (!need_node()) return true;
+      std::string plane, nm;
+      uint32_t options = 0;
+      if (rq.id == 2805) {
+        nm = rd.cstr();
+      } else {
+        plane = rd.cstr();
+        nm = rd.cstr();
+        options = rd.u32();
+      }
+      const Value* v = nullptr;
+      for (int c = node; c >= 0 && !v; c = (options & 2) ? g_nodes[c].parent : -1)
+        v = g_nodes[c].props.get(nm.c_str());
+      // Once a process for each: the compositor asks its display for two of them (underrun,
+      // IdleState) every few frames.
+      if (log_on(Log::kMissing) &&
+          (log_on(Log::kTrap) || !said_before(std::hash<std::string>()(nm) * 31 + static_cast<uint64_t>(node))))
+        logf("IOKit property %s of %s: %s", nm.c_str(), g_nodes[node].name.c_str(), v ? "found" : "not found");
+      if (!v) { out.ret = kIOReturnNotFound; return true; }
+      std::vector<uint8_t> bytes;
+      if (rq.id == 2805 || rq.id == 2855) {
+        std::string x;
+        xml(x, *v);
+        bytes.assign(x.begin(), x.end());
+        bytes.push_back(0);
+      } else {
+        bytes = serialize(*v);
+      }
+      if (rq.id == 2889) {
+        uint64_t buf = rd.u64(), bufsize = rd.u64();
+        if (buf && bufsize >= bytes.size()) {
+          memcpy(reinterpret_cast<void*>(buf), bytes.data(), bytes.size());
+          ool_reply(out, {});
+          out.u64(bytes.size());
+          out.u32(0);
+          return true;
+        }
+        ool_reply(out, bytes);
+        out.u64(0);
+        out.u32(static_cast<uint32_t>(bytes.size()));
+        return true;
+      }
+      ool_reply(out, bytes);
+      out.u32(static_cast<uint32_t>(bytes.size()));
+      return true;
+    }
+    case 2811: case 2878: case 2888: {  // get_properties (XML), _bin, _bin_buf(buf, bufsize)
+      if (!need_node()) return true;
+      Value all = g_nodes[node].props;
+      if (all.t != Value::kDict) all.t = Value::kDict;
+      std::vector<uint8_t> bytes;
+      if (rq.id == 2811) {
+        std::string x;
+        xml(x, all);
+        bytes.assign(x.begin(), x.end());
+        bytes.push_back(0);
+      } else {
+        bytes = serialize(all);
+      }
+      if (rq.id == 2888) {
+        uint64_t buf = rd.u64(), bufsize = rd.u64();
+        if (buf && bufsize >= bytes.size()) {
+          memcpy(reinterpret_cast<void*>(buf), bytes.data(), bytes.size());
+          ool_reply(out, {});
+          out.u64(bytes.size());
+          out.u32(0);
+          return true;
+        }
+        ool_reply(out, bytes);
+        out.u64(0);
+        out.u32(static_cast<uint32_t>(bytes.size()));
+        return true;
+      }
+      ool_reply(out, bytes);
+      out.u32(static_cast<uint32_t>(bytes.size()));
+      return true;
+    }
+    case 2863: {  // io_connect_map_memory_into_task(memory_type, task, address, size, flags)
+      if (kind != Kobj::kIoConnect || rq.kobj_data >= g_conns.size() ||
+          !conforms(g_nodes[g_conns[rq.kobj_data].node], "IOHIDEventService") || rd.u32() != 0) {
+        out.ret = kIOReturnUnsupported;
+        return true;
+      }
+      // The event queue.
+      std::lock_guard<std::mutex> hold(g_hid_lock);
+      HidService* h = hid_service(g_conns[rq.kobj_data].node);
+      if (!h->queue) {
+        uint64_t addr = 0;
+        if (vm::map_anon(&addr, kHidQueueBytes, 0, 1 /*ANYWHERE*/, PROT_READ | PROT_WRITE) != 0) {
+          out.ret = kIOReturnNoMemory;
+          return true;
+        }
+        h->queue = reinterpret_cast<uint32_t*>(addr);
+        h->queue[0] = kHidQueueSize;
+      }
+      out.u64(reinterpret_cast<uint64_t>(h->queue));
+      out.u64(kHidQueueBytes);
+      return true;
+    }
+    case 2864:  // io_connect_unmap_memory_from_task: the queue stays (one client, one mapping)
+      return true;
+    case 2818: case 2867:  // io_connect_set_notification_port(_64)(type, port, reference)
+      if (kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() &&
+          conforms(g_nodes[g_conns[rq.kobj_data].node], "IOHIDEventService")) {
+        std::lock_guard<std::mutex> hold(g_hid_lock);
+        hid_service(g_conns[rq.kobj_data].node)->notify_port = rq.nports ? rq.ports[0] : 0;
+      }
+      return true;
+    case 2828: case 2821: case 2816: case 2832: case 2890: case 2851:
+      // set_properties, connect_set_properties,
+      // service_close, wait_quiet(_with_options), acknowledge_notification
+      if (rq.id == 2816 && kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() &&
+          conforms(g_nodes[g_conns[rq.kobj_data].node], gpu::kServiceClass))
+        gpu::close(g_conns[rq.kobj_data].type);
+      if (rq.id == 2828 || rq.id == 2821) out.u32(0);  // result
+      return true;
+    case 2831:  // io_service_get_busy_state
+      out.u32(0);
+      return true;
+    case 2856:  // io_service_get_state: state, busy_state, accumulated_busy_time
+      out.u64(0);
+      out.u32(0);
+      out.u64(0);
+      return true;
+    case 2862: {  // io_service_open_extended(owningTask, connect_type, ndr, properties)
+      if (!need_node()) return true;
+      uint32_t type = rd.u32();
+      ILOG(kMissing, "IOServiceOpen %s type %u", g_nodes[node].cls.c_str(), type);
+      if (conforms(g_nodes[node], gpu::kServiceClass) && type == gpu::kEventClient) {
+        // A shared event's port: no connection of this process's, an object every process
+        // that is handed it reads the same.
+        const uint64_t name = gpu::event_port_open();
+        if (!name) { out.ret = kIOReturnUnsupported; return true; }
+        out.ports.push_back(ipc::kobject_port(Kobj::kIoConnect, gpu::kEventPortTag | name));
+        out.u32(0);  // result
+        return true;
+      }
+      if (conforms(g_nodes[node], gpu::kServiceClass)) {
+        if (int32_t r = gpu::open(type)) { out.ret = r; return true; }
+      }
+      g_conns.push_back({node, type});
+      if (conforms(g_nodes[node], "IOHIDEventService")) {
+        if (type != kHidEventServiceClientType) { out.ret = kIOReturnUnsupported; return true; }
+        std::lock_guard<std::mutex> hold(g_hid_lock);
+        hid_service(node);
+        hostlink::set_input_sink(input_from_host);
+        hostlink::start();
+      }
+      out.ports.push_back(ipc::kobject_port(Kobj::kIoConnect, g_conns.size() - 1));
+      out.u32(0);  // result
+      return true;
+    }
+    case 2820: {  // io_connect_add_client(connect_to)
+      // The GPU bundle asks its own connection whether a port it was handed is a shared
+      // event's port of the accelerator's, before it calls on it.
+      uint64_t data = 0;
+      const bool ours = kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() &&
+                        g_conns[rq.kobj_data].type == gpu::kBundleClient &&
+                        conforms(g_nodes[g_conns[rq.kobj_data].node], gpu::kServiceClass);
+      if (!ours || !rq.nports || ipc::kobject_of(rq.ports[0], &data) != Kobj::kIoConnect ||
+          !(data & gpu::kEventPortTag))
+        out.ret = kIOReturnBadArgument;
+      return true;
+    }
+    case 2817: {  // io_connect_get_service
+      if (kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size())
+        out.ports.push_back(object_port(g_conns[rq.kobj_data].node));
+      else out.ret = kIOReturnBadArgument;
+      return true;
+    }
+    case 2865: case 2866: {  // io_connect_method, io_connect_async_method
+      // The GPU bundle's calls are every frame's: in the log only with the traps.
+      const bool event_port = kind == Kobj::kIoConnect && (rq.kobj_data & gpu::kEventPortTag);
+      const bool gpu_call = (event_port || (kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() &&
+                                            g_conns[rq.kobj_data].type == gpu::kBundleClient &&
+                                            conforms(g_nodes[g_conns[rq.kobj_data].node], gpu::kServiceClass))) &&
+                            !log_on(Log::kTrap);
+      if (kind != Kobj::kIoConnect || (!event_port && rq.kobj_data >= g_conns.size())) {
+        out.ret = kIOReturnBadArgument;
+        return true;
+      }
+      bool async = rq.id == 2866;
+      if (async) {
+        // (wake_port, reference[*:8], ...): the completion would go to wake_port with
+        // the reference; nothing here completes later, so both are dropped.
+        uint32_t nref = rd.u32();
+        for (uint32_t k = 0; k < nref && k < 8; ++k) rd.u64();
+      }
+      uint32_t selector = rd.u32();
+      std::vector<uint64_t> scalars = rd.scalars();
+      std::string inband = rd.inband();
+      uint64_t ool_in = rd.u64(), ool_in_size = rd.u64();
+      if (ool_in && ool_in_size && ool_in_size <= (64u << 20))
+        inband.assign(reinterpret_cast<const char*>(ool_in), ool_in_size);
+      uint32_t inband_out = rd.u32(), scalar_out = rd.u32();
+      // A struct output of more than 4096 bytes is written at ool_output, in the caller.
+      uint64_t ool_addr = rd.u64();
+      uint64_t ool_out = rd.u64();
+      uint64_t ool_written = 0;
+      if (event_port) {
+        if (scalar_out > 16) scalar_out = 16;
+        std::vector<uint64_t> oscal(scalar_out);
+        int32_t r = gpu::event_method(rq.kobj_data & ~gpu::kEventPortTag, selector, scalars, oscal);
+        if (r) {
+          ILOG(kMissing, "GPU event port %llu method %u -> %#x",
+               (unsigned long long)(rq.kobj_data & ~gpu::kEventPortTag), selector, r);
+          out.ret = r;
+          return true;
+        }
+        out.inband(nullptr, 0);
+        out.u32(scalar_out);
+        for (uint32_t k = 0; k < scalar_out; ++k) out.u64(oscal[k]);
+        out.u64(0);  // ool_output_size
+        return true;
+      }
+      const Connection cn = g_conns[rq.kobj_data];
+      const std::string& cls = g_nodes[cn.node].cls;
+      // So are the display's calls of a swap and a method of IOSurface's that is not here,
+      // which the compositor calls four times a frame: seven calls a frame, a hundred and
+      // fifty megabytes of log an hour at 120 frames a second.
+      const bool frame_call = !log_on(Log::kTrap) &&
+                              ((cls == "IOMobileFramebufferShim" && selector >= 4 && selector <= 6) ||
+                               (cls == "IOSurfaceRoot" && selector == 58));
+      if (log_on(Log::kMissing) && !gpu_call && !frame_call) {
+        char hex[400] = {};
+        uint32_t n = rq.size > 24 + 120 ? 120 : rq.size - 24;
+        for (uint32_t k = 0; k < n; ++k) snprintf(hex + 3 * k, 4, "%02x ", rq.body[k]);
+        logf("  io_connect_method body(%u): %s", rq.size, hex);
+        logf("IOConnectCall %s type %u selector %u (in %zu/%zu, out %u/%u/%llu)", cls.c_str(), cn.type,
+             selector, scalars.size(), inband.size(), scalar_out, inband_out, (unsigned long long)ool_out);
+      }
+      if (inband_out > 4096) inband_out = 4096;
+      if (scalar_out > 16) scalar_out = 16;
+      std::vector<uint8_t> obytes(inband_out);
+      std::vector<uint64_t> oscal(scalar_out);
+      if (cls == "AppleAPFSContainer" && selector == 9 && inband.size() >= 4 && inband_out >= 2) {
+        // volume role (APFS_VOL_ROLE_*, u16) by 0-based volume index, in the volumes' order
+        uint32_t idx;
+        memcpy(&idx, inband.data(), 4);
+        static const uint16_t kRoles[] = {0x1, 0x40, 0x10, 0x8, 0xC0, 0x100, 0x140};
+        if (idx >= 7) { out.ret = kIOReturnNotFound; return true; }
+        memcpy(obytes.data(), &kRoles[idx], 2);
+      } else if (conforms(g_nodes[cn.node], gpu::kServiceClass)) {
+        std::vector<uint8_t> so;
+        int32_t r = gpu::method(cn.type, selector, scalars, inband, ool_addr && ool_out ? ool_out : inband_out,
+                                oscal, so);
+        if (r) {
+          ILOG(kMissing, "GPU client %#x method %u -> %#x", cn.type, selector, r);
+          out.ret = r;
+          return true;
+        }
+        if (ool_addr && ool_out) {
+          if (so.size() > ool_out || !vm::range_in_guest(ool_addr, so.size())) {
+            out.ret = kIOReturnBadArgument;
+            return true;
+          }
+          memcpy(reinterpret_cast<void*>(ool_addr), so.data(), so.size());
+          ool_written = so.size();
+          inband_out = 0;
+        } else {
+          obytes = so;
+          inband_out = static_cast<uint32_t>(so.size());
+        }
+      } else if (cls == "IOSurfaceRoot" && async) {
+        // Notification registrations (surface events for this client): accepted, never
+        // fired.
+        ILOG(kMissing, "IOSurface async method %u: accepted", selector);
+      } else if (cls == "IOSurfaceRoot") {
+        iosurface::Props props;
+        bool have = selector == 0 && surface_props(inband, &props);
+        if (selector == 0 && !have) { out.ret = kIOReturnBadArgument; return true; }
+        std::vector<uint8_t> so;
+        int32_t r = iosurface::method(selector, scalars, inband, have ? &props : nullptr, oscal, so);
+        if (r) {
+          if (!frame_call) ILOG(kMissing, "IOSurface method %u -> %#x", selector, r);
+          out.ret = r;
+          return true;
+        }
+        if (so.size() > inband_out) so.resize(inband_out);
+        if (!so.empty() || selector == 0 || selector == 4 || selector == 13 || selector == 34) {
+          obytes = so;
+          inband_out = static_cast<uint32_t>(so.size());
+        }
+      } else if (cls == "IOMobileFramebufferShim") {
+        // The panel of iPhone14,7: 1170 x 2532 at 460 ppi. Everything else answers
+        // success with zeros.
+        if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
+          oscal[0] = kPanelWidth;
+          oscal[1] = kPanelHeight;
+        } else if (selector == 28 && scalar_out >= 1) {  // GetDotPitch
+          oscal[0] = kPanelPpi;
+        } else if (selector == 29 && inband_out >= 8) {  // GetDisplayArea: mm, two floats
+          float mm[2] = {kPanelWidth * 25.4f / kPanelPpi, kPanelHeight * 25.4f / kPanelPpi};
+          memcpy(obytes.data(), mm, 8);
+        } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
+          g_panel_on = scalars[0] != 0;
+          hostlink::power(g_panel_on);
+          if (!g_panel_on) swaps_blank();
+        } else if (selector == 25 && scalar_out >= 1) {  // GetPowerState
+          oscal[0] = g_panel_on;
+        } else if (selector == 4 && scalar_out >= 1) {  // SwapBegin -> swap id
+          static uint32_t swap_id = 0;
+          oscal[0] = ++swap_id;
+        } else if (selector == 5 && inband.size() >= 0xac) {  // SwapEnd(swap state)
+          if (log_on(Log::kMissing)) {
+            // The whole state, as non-zero 32-bit words (to learn its layout).
+            char line[1024];
+            int n = 0;
+            for (size_t o = 0; o + 4 <= inband.size() && n < 980; o += 4) {
+              uint32_t v;
+              memcpy(&v, inband.data() + o, 4);
+              if (v) n += snprintf(line + n, sizeof line - n, "%zx:%x ", o, v);
+            }
+            logf("  SwapEnd state: %s", line);
+          }
+          // The state IOMobileFramebuffer.framework builds between SwapBegin and SwapEnd:
+          // the swap id at 0x98, then the IOSurface id of each of the 4 layers.
+          // Where it names events (its 5 slots of them: the value to wait for at 0x50 and
+          // the value to signal at 0x78, 8 bytes each; the two events' ports at 0x2a8 and
+          // 0x2bc, 4 bytes each), the swap is shown once those it waits on are there.
+          uint32_t ids[5];
+          memcpy(ids, inband.data() + 0x98, sizeof ids);
+          Swap swap;
+          swap.id = ids[0];
+          for (int l = 1; l <= 4 && !swap.surface; ++l) swap.surface = ids[l];
+          if (inband.size() >= 0x2d0) {
+            for (int slot = 0; slot < 5; ++slot) {
+              uint32_t ports[2];
+              uint64_t values[2];
+              memcpy(&ports[0], inband.data() + 0x2a8 + 4 * slot, 4);
+              memcpy(&ports[1], inband.data() + 0x2bc + 4 * slot, 4);
+              memcpy(&values[0], inband.data() + 0x50 + 8 * slot, 8);
+              memcpy(&values[1], inband.data() + 0x78 + 8 * slot, 8);
+              if (uint64_t name = swap_event_name(ports[0])) swap.waits.push_back({name, values[0]});
+              if (uint64_t name = swap_event_name(ports[1])) swap.signals.push_back({name, values[1]});
+            }
+          }
+          swap_end(std::move(swap));
+        }
+      } else if (cls == "AppleKeyStore" && selector == 7 && scalar_out >= 1) {
+        // aks_get_lock_state(handle) -> keybag state bits: locked 1, no passcode set 2,
+        // has been unlocked since boot 4. A phone without a passcode: its keybag is open
+        // from boot on (what waits for "first unlock" goes ahead).
+        oscal[0] = 2 | 4;
+      } else if (cls == "AppleKeyStore" && selector == 10 && !inband.empty() && inband.size() <= 64) {
+        // aks_wrap_key(key, class, handle) -> wrapped key, class. On the phone the keybag's
+        // class keys live in the SEP and wrap with AES; there is no SEP here, and nothing
+        // that keeps a secret from whoever holds the files: a wrapped key is the key in an
+        // envelope (magic, class, then the key: 8 bytes longer, as AES key wrap makes it)
+        // that only unwraps as the class it was wrapped for.
+        uint32_t env[2] = {kWrappedKeyMagic, scalars.size() > 1 ? static_cast<uint32_t>(scalars[1]) : 0};
+        if (inband_out < 8 + inband.size()) { out.ret = kIOReturnNoSpace; return true; }
+        inband_out = static_cast<uint32_t>(8 + inband.size());
+        obytes.resize(inband_out);
+        memcpy(obytes.data(), env, 8);
+        memcpy(obytes.data() + 8, inband.data(), inband.size());
+        if (scalar_out >= 1) oscal[0] = env[1];
+      } else if (cls == "AppleKeyStore" && selector == 11) {
+        // aks_unwrap_key(wrapped, class, handle) -> key
+        uint32_t env[2] = {};
+        if (inband.size() >= 8) memcpy(env, inband.data(), 8);
+        uint32_t cls_wanted = scalars.size() > 1 ? static_cast<uint32_t>(scalars[1]) : 0;
+        if (inband.size() <= 8 || env[0] != kWrappedKeyMagic || env[1] != cls_wanted ||
+            inband_out < inband.size() - 8) {
+          out.ret = kIOReturnBadArgument;  // not a key wrapped here, or for another class
+          return true;
+        }
+        inband_out = static_cast<uint32_t>(inband.size() - 8);
+        obytes.assign(inband.begin() + 8, inband.end());
+      } else if (cls == "IOPMrootDomain" && selector == 17 && scalar_out >= 1) {
+        // kPMRequestIdleSleepRevert -> bool (1 = awake / revert succeeded).
+        // powerd calls this in IOPMAssertionDeclareSystemActivityWithProperties;
+        // returning 0 makes powerd report systemState=1 (sleeping), causing
+        // SWSystemActivityAssertion (BKBootUIPresenter, BacklightServices) to
+        // hang waiting for the next wake instead of activating immediately.
+        oscal[0] = 1;
+      } else if (conforms(g_nodes[cn.node], "IOHIDEventService")) {
+        // IOHIDEventServiceUserClient: 0 open(options), 1 close. Nothing here answers
+        // copyEvent or takes element values.
+        if (selector > 1) { out.ret = kIOReturnUnsupported; return true; }
+      } else if (!accepting(cls)) {
+        out.ret = kIOReturnUnsupported;
+        return true;
+      }
+      out.inband(obytes.data(), inband_out);
+      out.u32(scalar_out);
+      for (uint32_t k = 0; k < scalar_out; ++k) out.u64(oscal[k]);
+      out.u64(ool_written);  // ool_output_size
+      return true;
+    }
+    default:
+      ILOG(kMissing, "IOKit routine %u on kobject %d", rq.id, static_cast<int>(kind));
+      return false;
+  }
+  (void)kIOReturnUnsupported;
+  (void)kIOReturnNoDevice;
+}
+
+}  // namespace idroid::iokit

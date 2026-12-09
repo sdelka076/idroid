@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The panel, while iOS is not on it yet. -->
+    <string name="status_first_boot">Starting iOS for the first time</string>
+    <string name="status_first_boot_detail">This takes about a minute. Later starts are faster.</string>
+    <string name="status_failed">iOS did not start</string>
+    <string name="status_failed_detail">Its log is files/ikernel.log</string>
+
+    <!-- The first-run guide (SetupActivity). -->
+    <string name="setup_step">Step %1$d of %2$d</string>
+    <string name="next">Next</string>
+    <string name="back">Back</string>
+    <string name="retry">Check again</string>
+
+    <string name="welcome_title">Welcome to iDroid</string>
+    <string name="welcome_body">iDroid runs the system of an iPhone, iOS, inside this app.\n\nBefore the first start the app checks this device, then downloads the iOS firmware from Apple\'s servers (about %1$s) and prepares it. The firmware is Apple\'s software: by downloading it you agree to use it under Apple\'s license.\n\nThis takes a while once. You can leave the app during the download.</string>
+    <string name="welcome_start">Start</string>
+
+    <string name="device_title">This device</string>
+    <string name="device_body">iOS runs directly on this device\'s processor. It needs:</string>
+    <string name="device_cpu">Processor</string>
+    <string name="device_cpu_ok">64-bit ARM with the instructions iOS uses</string>
+    <string name="device_cpu_bad">Missing: %1$s. iOS cannot run on this processor.</string>
+    <string name="device_cpu_not64">Not a 64-bit ARM processor. iOS cannot run on it.</string>
+    <string name="device_kernel">Linux kernel</string>
+    <string name="device_kernel_ok">%1$s</string>
+    <string name="device_kernel_bad">%1$s: 5.13 or later is needed. A system update may bring one.</string>
+    <string name="device_memory">Memory</string>
+    <string name="device_memory_ok">%1$s</string>
+    <string name="device_memory_low">%1$s: 8 GB is recommended. iOS may be slow, or Android may stop it.</string>
+    <string name="device_storage">Free storage</string>
+    <string name="device_storage_ok">%1$s free</string>
+    <string name="device_storage_low">%1$s free: %2$s are needed. Free some space, then check again.</string>
+    <string name="device_storage_installed">%1$s free (the firmware is installed)</string>
+    <string name="device_unsupported">This device cannot run iOS.</string>
+
+    <string name="gpu_title">Graphics</string>
+    <string name="gpu_body">iOS draws with this device\'s GPU where it can. Without it, iOS draws on the processor: it works, but slowly.</string>
+    <string name="gpu_checking">Checking the GPU…</string>
+    <string name="gpu_ok">The GPU can draw for iOS.</string>
+    <string name="gpu_no_host">This build of the app has no GPU support: iOS will draw on the processor.</string>
+    <string name="gpu_refused">The GPU cannot draw for iOS: iOS will draw on the processor (slower).</string>
+
+    <string name="background_title">Running in the background</string>
+    <string name="background_body">iOS is hundreds of processes. Android stops the extra processes of an app beyond 32 (the “phantom process” limit) unless the limit is lifted, and that would stop iOS.</string>
+    <string name="phantom_item">Child process limit</string>
+    <string name="phantom_off">Lifted</string>
+    <string name="phantom_adb_confirmed">Lifted with ADB (as you said)</string>
+    <string name="phantom_on">On: iOS would be stopped</string>
+    <string name="phantom_not_needed">This Android version has no such limit.</string>
+    <string name="phantom_how_settings">Turn on <b>Disable child process restrictions</b> in Developer options, then come back.</string>
+    <string name="phantom_how_devoptions">Developer options are hidden. Open <b>About phone</b> and tap <b>Build number</b> (on some phones: the OS version) seven times, then come back.</string>
+    <string name="phantom_how_adb">On this Android version the limit can only be lifted from a computer, with ADB (USB debugging on). Run:</string>
+    <string name="phantom_how_adb_fallback">If your phone has no such switch, lift the limit from a computer with ADB instead:</string>
+    <string name="phantom_open_devoptions">Open Developer options</string>
+    <string name="phantom_open_about">Open About phone</string>
+    <string name="phantom_copy">Copy the commands</string>
+    <string name="phantom_copied">Copied</string>
+    <string name="phantom_did_adb">I did it with ADB</string>
+    <string name="phantom_adb_xiaomi">On Xiaomi, Redmi and POCO phones first turn on <b>USB debugging (Security settings)</b> in Developer options: without it the last command is refused.</string>
+    <string name="phantom_adb_note">The app cannot read the limit ADB sets. A device restart may undo it; if iOS stops after a restart, run the commands again.</string>
+    <string name="battery_item">Battery optimization</string>
+    <string name="battery_off">Off for iDroid</string>
+    <string name="battery_on">On: Android may stop the download or iOS in the background</string>
+    <string name="battery_allow">Allow running in the background</string>
+    <string name="vendor_hint">On some phones (Xiaomi, Huawei, OPPO, vivo…) also allow iDroid to auto-start and to run in the background in the system\'s app settings.</string>
+
+    <string name="firmware_title">iOS firmware</string>
+    <string name="firmware_body">iOS %1$s (%2$s) for %3$s, from Apple\'s servers: %4$s to download, only the parts iDroid uses.</string>
+    <string name="firmware_installed">The firmware is installed.</string>
+    <string name="firmware_metered">This is a metered connection (mobile data?). The download is %1$s.</string>
+    <string name="firmware_download">Download</string>
+    <string name="firmware_pause">Pause</string>
+    <string name="firmware_resume">Continue</string>
+    <string name="firmware_progress">%1$s of %2$s</string>
+    <string name="firmware_speed">%1$s/s · about %2$s left</string>
+    <string name="firmware_connecting">Connecting to Apple…</string>
+    <string name="firmware_waiting">The connection was lost. Trying again in %1$d s…</string>
+    <string name="firmware_verifying">Checking the download…</string>
+    <string name="firmware_paused">Paused</string>
+    <string name="firmware_error">The download failed: %1$s</string>
+    <string name="firmware_no_space">Not enough free storage</string>
+    <string name="firmware_downloaded">The firmware is downloaded and checked.</string>
+    <string name="install_body">Now it is unpacked and prepared on this device: a few minutes. You can leave the app; keep the device charged.</string>
+    <string name="install_starting">Starting…</string>
+    <string name="install_system">Unpacking the system</string>
+    <string name="install_cryptex">Unpacking the shared cache</string>
+    <string name="install_cache">Preparing the shared cache</string>
+    <string name="install_registry">Describing the hardware</string>
+    <string name="install_data">Making the data volume</string>
+    <string name="install_start">Prepare</string>
+    <string name="install_failed">Preparing failed: %1$s</string>
+    <string name="install_keep_open">Estimating the time left…</string>
+    <string name="time_left">about %1$s left</string>
+    <string name="notification_title_install">Preparing the iOS firmware</string>
+    <string name="firmware_delete">Delete the download</string>
+
+    <string name="first_boot_title">The first start</string>
+    <string name="first_boot_body">The first start of iOS builds its app registry and Home Screen. That takes <b>about a minute</b>. Later starts are faster.\n\n• Keep iDroid open and the screen on. Do not swipe it away from the recent apps: that stops iOS.\n• Better plugged in: it works the processor hard.\n• Android\'s back gesture from the left edge is iOS\'s back. The volume keys are the iPhone\'s.</string>
+    <string name="first_boot_start">Start iOS</string>
+    <string name="first_boot_no_firmware">The firmware is not installed yet.</string>
+
+    <string name="minutes">%1$d min</string>
+    <string name="hours_minutes">%1$d h %2$d min</string>
+    <string name="seconds">under a minute</string>
+
+    <string name="notification_channel">Firmware download</string>
+    <string name="notification_title">Downloading the iOS firmware</string>
+    <!-- Installing an IPA file shared to iDroid or opened with it (InstallActivity, Installer). -->
+    <string name="ipa_target">Install in iOS</string>
+    <string name="ipa_not_ipa">Not an IPA file: %1$s</string>
+    <string name="ipa_not_zip">%1$s is not an IPA file (not a ZIP archive).</string>
+    <string name="ipa_no_payload">%1$s has no app in it (no Payload folder).</string>
+    <string name="ipa_no_ios">Set up iOS in iDroid first.</string>
+    <string name="ipa_no_space">Not enough storage: %1$s needed, %2$s free.</string>
+    <string name="ipa_read_failed">Could not read %1$s.</string>
+</resources>
