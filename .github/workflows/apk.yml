@@ -39,6 +39,11 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-36/android.jar"
           xcrun --sdk iphoneos --show-sdk-version
 
+      # iDroid is being ported to iOS 18. Read the official IPSW's ZIP directory by HTTP
+      # ranges (only a few hundred KB; do not download the whole 9 GB archive in CI).
+      - name: Inspect iOS 18.6.2 firmware members
+        run: python3 scripts/inspect-ipsw.py
+
       - uses: actions/setup-go@v7
         with:
           go-version-file: tools/fwprep/go.mod
