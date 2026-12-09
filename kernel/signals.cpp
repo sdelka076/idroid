@@ -21,6 +21,7 @@
 #include <initializer_list>
 #include <linux/futex.h>
 
+#include "arm64_compat.h"
 #include "kevent.h"
 #include "loader.h"
 #include "log.h"
@@ -482,6 +483,74 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
   log_crash_messages();
 }
 
+// Linux's AArch64 signal frame carries the guest's SIMD/FP registers in an extensible
+// context record. JSCVT reads a D register and writes a W register, so emulate it there
+// when a host CPU does not implement FEAT_JSCVT.
+struct Aarch64ContextHeader {
+  uint32_t magic;
+  uint32_t size;
+};
+
+struct Aarch64FpsimdContext {
+  Aarch64ContextHeader head;
+  uint32_t fpsr;
+  uint32_t fpcr;
+  uint8_t vregs[32][16];
+};
+
+constexpr uint32_t kFpsimdMagic = 0x46508001;
+constexpr uint32_t kFpsrIOC = 1u << 0;
+constexpr uint32_t kFpsrIXC = 1u << 4;
+constexpr uint32_t kFpsrIDC = 1u << 7;
+constexpr uint32_t kFpcrFZ = 1u << 24;
+constexpr uint64_t kPstateNZCV = 0xF0000000ull;
+
+Aarch64FpsimdContext* find_fpsimd_context(ucontext_t* uc) {
+  auto* records = reinterpret_cast<uint8_t*>(uc->uc_mcontext.__reserved);
+  constexpr size_t bytes = sizeof(uc->uc_mcontext.__reserved);
+  for (size_t offset = 0; offset + sizeof(Aarch64ContextHeader) <= bytes;) {
+    Aarch64ContextHeader head{};
+    memcpy(&head, records + offset, sizeof head);
+    if (head.magic == 0 && head.size == 0) return nullptr;
+    if (head.size < sizeof(Aarch64ContextHeader) || head.size > bytes - offset) return nullptr;
+    if (head.magic == kFpsimdMagic && head.size >= sizeof(Aarch64FpsimdContext))
+      return reinterpret_cast<Aarch64FpsimdContext*>(records + offset);
+    offset += head.size;
+  }
+  return nullptr;
+}
+
+bool emulate_jscvt(ucontext_t* uc) {
+  auto& m = uc->uc_mcontext;
+  uint32_t instruction;
+  memcpy(&instruction, reinterpret_cast<void*>(m.pc), sizeof instruction);
+  unsigned rd, rn;
+  if (!arm64_compat::decode_fjcvtzs(instruction, &rd, &rn)) return false;
+
+  Aarch64FpsimdContext* fp = find_fpsimd_context(uc);
+  if (!fp) return false;
+  uint64_t sourceBits;
+  memcpy(&sourceBits, fp->vregs[rn], sizeof sourceBits);
+  double source;
+  memcpy(&source, &sourceBits, sizeof source);
+
+  // Honor FPCR.FZ for a subnormal operand, as the hardware operation does.
+  const uint64_t exponent = (sourceBits >> 52) & 0x7FF;
+  const uint64_t fraction = sourceBits & ((1ull << 52) - 1);
+  bool flushed = (fp->fpcr & kFpcrFZ) && exponent == 0 && fraction != 0;
+  if (flushed) source = (sourceBits >> 63) ? -0.0 : 0.0;
+
+  const arm64_compat::FjcvtzsResult result = arm64_compat::fjcvtzs(source);
+  if (rd != 31) m.regs[rd] = result.value;  // W writes zero-extend into X.
+  if (result.invalid) fp->fpsr |= kFpsrIOC;
+  if (result.fpsrInexact) fp->fpsr |= kFpsrIXC;
+  if (flushed) fp->fpsr |= kFpsrIDC;
+  const bool z = result.inexact || flushed;
+  m.pstate = (m.pstate & ~kPstateNZCV) | (z ? (1ull << 30) : 0);
+  m.pc += 4;
+  return true;
+}
+
 // Apple implementation-defined system registers some cache code touches; emulated
 // here because the host CPU has none of them.
 bool emulate_sysreg(ucontext_t* uc) {
@@ -611,7 +680,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       return;
     }
     case SIGILL:
-      if (emulate_sysreg(uc)) return;
+      if (emulate_jscvt(uc) || emulate_sysreg(uc)) return;
       crash_report(sig, si, uc, "illegal instruction");
       break;
     case SIGTRAP:
