@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Read an IPSW ZIP directory using HTTP range requests; do not download the 9 GB archive."""
+import binascii
+import plistlib
 import struct
 import urllib.request
+import zlib
 
 URL = (
     "https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20981/"
@@ -37,6 +40,50 @@ def u32(b, p):
 
 def u64(b, p):
     return struct.unpack_from("<Q", b, p)[0]
+
+
+def extract_member(member):
+    name, size, compressed, method, crc, offset = member
+    header = get_range(offset, offset + 29)
+    if u32(header, 0) != 0x04034B50:
+        raise RuntimeError(f"invalid local header for {name}")
+    data_offset = offset + 30 + u16(header, 26) + u16(header, 28)
+    payload = get_range(data_offset, data_offset + compressed - 1)
+    if method == 8:
+        payload = zlib.decompress(payload, -15)
+    elif method != 0:
+        raise RuntimeError(f"unsupported compression method {method} for {name}")
+    if len(payload) != size or (binascii.crc32(payload) & 0xFFFFFFFF) != crc:
+        raise RuntimeError(f"size/CRC mismatch for {name}")
+    return payload
+
+
+def describe_plists(members):
+    by_name = {m[0]: m for m in members}
+    for name in ("Restore.plist", "BuildManifest.plist"):
+        if name not in by_name:
+            continue
+        root = plistlib.loads(extract_member(by_name[name]))
+        print(f"PLIST\t{name}\tkeys={','.join(sorted(root.keys()))}")
+        if name == "Restore.plist":
+            for key, value in sorted(root.items()):
+                if not isinstance(value, (dict, list, bytes)):
+                    print(f"RESTORE\t{key}\t{value}")
+            continue
+        for identity in root.get("BuildIdentities", []):
+            info = identity.get("Info", {})
+            manifest = identity.get("Manifest", {})
+            print("IDENTITY\t" + "\t".join(str(info.get(k, "")) for k in
+                  ("DeviceClass", "ProductType", "Variant", "BuildTrain")))
+            for component, record in sorted(manifest.items()):
+                cinfo = record.get("Info", {})
+                path = cinfo.get("Path", record.get("Path", ""))
+                if path or any(s in component.lower() for s in ("system", "cryptex", "tree")):
+                    digest = record.get("Digest", b"")
+                    if isinstance(digest, bytes):
+                        digest = digest.hex()
+                    print(f"COMPONENT\t{component}\t{path}\t"
+                          f"encrypted={record.get('IsEncrypted', '')}\tsha1={digest}")
 
 
 def main():
@@ -106,6 +153,7 @@ def main():
     print(f"ENTRIES={count} CENTRAL_DIRECTORY_BYTES={cd_size}")
     for name, size, compressed, method, crc, offset in selected:
         print(f"MEMBER\t{name}\t{size}\t{compressed}\tmethod={method}\tcrc={crc:08x}\theader={offset}")
+    describe_plists(selected)
     if pos != len(cd):
         print(f"CENTRAL_DIRECTORY_REMAINDER={len(cd) - pos}")
 
