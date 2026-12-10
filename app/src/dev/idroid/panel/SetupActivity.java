@@ -190,8 +190,9 @@ public final class SetupActivity extends Activity {
         // What this APK carries: a Linux build has no sound driver and no IPA installer, and
         // a build without scripts/build-gpu.sh has no GPU. Saying so here is better than a
         // guide that implies they are there.
+        // item() takes a string resource for its label; these labels are the parts' names.
         for (Components.Part part : Components.parts(this))
-            item(part.name, part.present ? getString(R.string.device_part_here) : part.detail,
+            itemText(part.name, part.present ? getString(R.string.device_part_here) : part.detail,
                     part.present ? GREEN : AMBER);
         Components.Signature signature = Components.signature(this);
         if (signature != null)
@@ -501,8 +502,18 @@ public final class SetupActivity extends Activity {
         return t;
     }
 
+    /** A line of the checks whose label is not a string resource (a build part's name). */
+    private void itemText(String label, String finding, int color) {
+        item(label, finding, color);
+    }
+
     /** A line of the checks: a mark in the colour of the verdict, what was checked, the finding. */
     private void item(int label, String finding, int color) {
+        item(getString(label), finding, color);
+    }
+
+    /** The same, from an already-resolved label. */
+    private void item(String label, String finding, int color) {
         LinearLayout row = new LinearLayout(this);
         TextView mark = new TextView(this);
         mark.setText(color == GREEN ? "✓" : color == RED ? "✕" : "!");

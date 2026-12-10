@@ -1,0 +1,53 @@
+#!/bin/sh
+# Type-checks the app's Java against an android.jar, without the Android SDK's build tools:
+# javac needs the platform classes and the generated R, and nothing else. It is what the
+# workflow's "javac (type-check the app)" step runs, and what a machine without the SDK can
+# run to find a compile error before a 20-minute build does.
+#
+#   scripts/typecheck-app.sh [ANDROID_JAR]
+#
+# R is generated here from app/res (aapt2 makes the real one when the APK is built).
+set -e
+cd "$(dirname "$0")/.."
+JAR="${1:-${ANDROID_HOME:-$HOME/dev/env/android-sdk}/platforms/android-36/android.jar}"
+[ -f "$JAR" ] || { echo "typecheck-app.sh: no android.jar at $JAR" >&2; exit 2; }
+OUT=build/typecheck
+rm -rf "$OUT" && mkdir -p "$OUT/src/dev/idroid/panel"
+python3 - "$OUT/src/dev/idroid/panel/R.java" <<'PY'
+import os, re, sys, xml.etree.ElementTree as ET
+res = 'app/res'
+found = {'string': set(), 'drawable': set(), 'mipmap': set(), 'color': set(), 'style': set()}
+for d in os.listdir(res):
+    p = os.path.join(res, d)
+    if not os.path.isdir(p):
+        continue
+    for f in os.listdir(p):
+        if d.startswith('values'):
+            if not f.endswith('.xml'):
+                continue
+            for el in ET.parse(os.path.join(p, f)).getroot():
+                name = el.get('name')
+                if not name:
+                    continue
+                if el.tag in ('string', 'string-array', 'integer-array', 'array', 'plurals'):
+                    found['string'].add(name)
+                elif el.tag in ('color', 'dimen', 'integer', 'bool'):
+                    found['color'].add(name)
+                elif el.tag == 'style':
+                    found['style'].add(name)
+        else:
+            kind = 'mipmap' if d.startswith('mipmap') else 'drawable'
+            for f in os.listdir(p):
+                found[kind].add(f.split('.')[0])
+with open(sys.argv[1], 'w') as w:
+    w.write('package dev.idroid.panel;\npublic final class R {\n')
+    for kind, names in found.items():
+        w.write('  public static final class %s {\n' % kind)
+        for i, n in enumerate(sorted(names)):
+            w.write('    public static final int %s = %d;\n' % (re.sub(r'\W', '_', n), i + 1))
+        w.write('  }\n')
+    w.write('}\n')
+PY
+javac -encoding UTF-8 -nowarn -source 8 -target 8 -bootclasspath "$JAR" -cp "$JAR" \
+  -d "$OUT" $(find app/src -name '*.java') "$OUT/src/dev/idroid/panel/R.java"
+echo "typecheck-app.sh: the app's Java compiles"
