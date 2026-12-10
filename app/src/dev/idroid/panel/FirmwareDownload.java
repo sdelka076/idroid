@@ -39,7 +39,7 @@ final class FirmwareDownload {
     /** IPSW members verified from the 18.6.2 BuildManifest.plist and ZIP directory. */
     static final String SYSTEM = "043-19442-102.dmg.aea", CRYPTEX = "043-19195-102.dmg.aea",
             DEVICE_TREE = "Firmware/all_flash/DeviceTree.d27ap.im4p";
-    private static final String[] MEMBERS = {DEVICE_TREE, CRYPTEX, SYSTEM};
+    static final String[] MEMBERS = {DEVICE_TREE, CRYPTEX, SYSTEM};
     private static final long[] SIZES = {50882L, 1677721600L, 6979321856L};
     static final long TOTAL = SIZES[0] + SIZES[1] + SIZES[2];
 

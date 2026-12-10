@@ -11,10 +11,10 @@
 //	                                                         job cache (launchd.go)
 //	fwprep ls IMAGE.aea [PATH], extract, decrypt              looking into the images
 //
-// Progress goes to stdout, one line at a time, for the app to show:
-//
-//	step NAME          a step begins
-//	progress N TOTAL   how far it is, in the step's own units
+// Progress goes to stdout, one line at a time, for the app to show (progress.go has the
+// whole protocol): `step NAME`, `progress WRITTEN WHICH` (the units are named: bytes for
+// the unpacking), `heartbeat STEP WRITTEN FILES IDLE`, and `error TEXT`. The app counts
+// bytes; a line whose units it does not know tells it nothing rather than the wrong thing.
 package main
 
 import (
@@ -49,7 +49,8 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fwprep:", err)
-		fmt.Println("error", err)
+		// The app reads stdout for the reason (and fwprep.log has stderr, and this line).
+		progressLine("error %v", err)
 		os.Exit(1)
 	}
 }

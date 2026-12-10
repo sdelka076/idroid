@@ -62,6 +62,17 @@ jobs:
       - name: fwprep tests
         run: cd tools/fwprep && go test ./...
 
+      # The install's numbers, on the runner: the protocol fwprep writes read as the
+      # percentage and the estimate the guide and the notification show. No Android needed,
+      # which is the point: the arithmetic is what was wrong, and a phone could not say so.
+      - name: Install progress tests (Java)
+        run: |
+          set -euo pipefail
+          mkdir -p build/install-test
+          javac -encoding UTF-8 -d build/install-test \
+            app/src/dev/idroid/panel/InstallProgress.java tests/host/InstallProgressTest.java
+          java -cp build/install-test dev.idroid.panel.InstallProgressTest
+
       - name: ARM64 fallback tests
         run: |
           mkdir -p build

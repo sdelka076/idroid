@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/blacktop/go-plist"
 )
@@ -24,15 +25,21 @@ func install(args []string) error {
 	firmware := fl.String("firmware", "", "directory of the downloaded members")
 	root := fl.String("root", "", "the root to make")
 	ikernel := fl.String("ikernel", "", "ikernel, which runs the firmware's newfs_apfs for the disk")
-	keep := fl.Bool("keep", false, "keep the images afterwards")
+	keepFlag := fl.Bool("keep", false, "keep the images afterwards")
 	fl.Parse(args)
 	if *firmware == "" || *root == "" || *ikernel == "" {
 		usage()
 	}
+	// Read once: the app passes -keep so that a failed attempt keeps the images it
+	// downloaded; without it a step's image goes when that step is done (less peak disk).
+	keep := *keepFlag
 	img := func(name string) string { return filepath.Join(*firmware, name) }
 	if err := os.RemoveAll(*root); err != nil {
 		return err
 	}
+
+	stopHeartbeat := startHeartbeat(3 * time.Second)
+	defer stopHeartbeat()
 
 	// The System volume, with what restore leaves of the Data volume under private/var.
 	step("system")
@@ -51,7 +58,7 @@ func install(args []string) error {
 	}
 	// Keep the peak disk use down: the compressed image is no longer needed once it has
 	// been extracted. If a later step fails, the next install can download it again.
-	if !*keep {
+	if !keep {
 		if err := os.Remove(img(systemImage)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove extracted system image: %w", err)
 		}
@@ -71,15 +78,17 @@ func install(args []string) error {
 	if closeErr != nil {
 		return fmt.Errorf("close OS cryptex: %w", closeErr)
 	}
-	if !*keep {
+	if !keep {
 		if err := os.Remove(img(cryptexImage)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove extracted OS cryptex: %w", err)
 		}
 	}
 
 	step("cache")
+	// The cache prepares its files one by one, and each is a big one: report how many are
+	// done, and how many there are, rather than a fraction the app would have to guess.
 	if err := prepareCache(filepath.Join(*root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"),
-		func(done, total int) { fmt.Printf("progress %d %d\n", done, total) }); err != nil {
+		func(done, total int) { progressLine("progress %d %d", done, total) }); err != nil {
 		return fmt.Errorf("shared cache: %w", err)
 	}
 
@@ -103,7 +112,7 @@ func install(args []string) error {
 			return err
 		}
 	}
-	if !*keep {
+	if !keep {
 		for _, name := range []string{systemImage, cryptexImage} {
 			os.Remove(img(name))
 			os.Remove(img(name) + ".key")
@@ -113,9 +122,6 @@ func install(args []string) error {
 	return nil
 }
 
-func step(name string) { fmt.Println("step", name) }
-
-func progressBytes(files, bytes int64) { fmt.Printf("progress %d %d\n", bytes, files) }
 
 func writePlist(path string, v any) error {
 	b, err := plist.Marshal(v, plist.BinaryFormat)

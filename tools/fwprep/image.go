@@ -182,6 +182,10 @@ func extract(img *image, from, dest string, skip func(string) bool, progress fun
 	e := &extractor{img: img, skip: skip, jobs: make(chan fileJob, 4096), first: map[uint64]string{}}
 	done := make(chan struct{})
 	if progress != nil {
+		// The heartbeat says the file count beside the bytes: it is this extractor's.
+		previous := filesWritten
+		filesWritten = func() int64 { return e.files.Load() }
+		defer func() { filesWritten = previous }()
 		go func() {
 			for {
 				select {
@@ -374,9 +378,7 @@ func extractCmd(args []string) error {
 	if len(args) > 2 {
 		from = args[2]
 	}
-	return extract(img, from, args[1], nil, func(files, bytes int64) {
-		fmt.Printf("progress %d files %d bytes\n", files, bytes)
-	})
+	return extract(img, from, args[1], nil, progressBytes)
 }
 
 func decryptCmd(args []string) error {

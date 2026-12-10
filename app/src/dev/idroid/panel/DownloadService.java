@@ -114,11 +114,10 @@ public final class DownloadService extends Service {
         String text;
         int permille;
         if (install) {
-            FirmwareInstall.Status i = FirmwareInstall.status;
-            permille = (int) (i.done * 1000 / FirmwareInstall.TOTAL);
-            text = SetupActivity.installStep(this) + " · " + permille / 10 + " %";
-            if (i.rate > 0)
-                text += " · " + getString(R.string.time_left, Setup.duration(this, (long) ((FirmwareInstall.TOTAL - i.done) / i.rate)));
+            // The same model and the same words as the guide's (InstallText): a bar in the
+            // shade cannot say something else from the one on the screen.
+            permille = InstallText.bar();
+            text = InstallText.summary(this);
         } else {
             permille = (int) (s.done * 1000 / FirmwareDownload.TOTAL);
             text = getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(FirmwareDownload.TOTAL));

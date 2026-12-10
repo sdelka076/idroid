@@ -18,6 +18,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 )
 
 type fcsResponse struct {
@@ -45,6 +46,11 @@ func (k PrivateKey) UnmarshalBinaryPrivateKey() ([]byte, error) {
 
 type Metadata map[string][]byte
 
+// keyHTTP is the client for Apple's key server. http.Get has no timeout at all: an install
+// on a phone whose network went away between the download and the unpacking would wait for
+// ever, with no line of progress and no error to say why. A key is a few kilobytes.
+var keyHTTP = &http.Client{Timeout: 60 * time.Second}
+
 // GetPrivateKey fetches the archive's private key from the URL its metadata names (Apple's
 // key server), or takes `data` (a PEM key) when given.
 func (md Metadata) GetPrivateKey(data []byte) (map[string]PrivateKey, error) {
@@ -57,7 +63,7 @@ func (md Metadata) GetPrivateKey(data []byte) (map[string]PrivateKey, error) {
 	if !ok {
 		return nil, fmt.Errorf("fcs-key-url key NOT found")
 	}
-	resp, err := http.Get(string(privKeyURL))
+	resp, err := keyHTTP.Get(string(privKeyURL))
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to fcs-key URL: %w", err)
 	}

@@ -90,6 +90,11 @@
     <string name="install_start">开始准备</string>
     <string name="install_failed">准备失败：%1$s</string>
     <string name="install_keep_open">正在估算剩余时间…</string>
+    <string name="install_waiting">正在等待该步骤：已有 %1$d 秒没有新数据</string>
+    <string name="install_stalled">fwprep 已停止上报进度</string>
+    <string name="install_stalled_hint">已有一段时间没有新输出：请查看应用数据中的 files/install.log</string>
+    <string name="install_files">%1$d 个文件</string>
+    <string name="install_failed_short">准备失败：%1$s</string>
     <string name="time_left">剩余约 %1$s</string>
     <string name="notification_title_install">正在准备 iOS 固件</string>
     <string name="firmware_delete">删除下载</string>

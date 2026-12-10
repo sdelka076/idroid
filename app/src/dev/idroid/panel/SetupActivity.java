@@ -397,14 +397,12 @@ public final class SetupActivity extends Activity {
     private void updateProgress() {
         if (progress == null) return;
         if (FirmwareDownload.downloaded(this)) {
-            FirmwareInstall.Status i = FirmwareInstall.status;
             boolean on = DownloadService.installing();
-            int permille = on ? (int) (i.done * 1000 / FirmwareInstall.TOTAL) : 0;
-            progress.setProgress(permille);
-            progressText.setText(on ? installStep(this) + " · " + permille / 10 + " %" : "");
-            progressDetail.setText(on && i.rate > 0
-                    ? getString(R.string.time_left, Setup.duration(this, (long) ((FirmwareInstall.TOTAL - i.done) / i.rate)))
-                    : on ? getString(R.string.install_keep_open) : "");
+            // The percentage is of bytes written (InstallProgress), and one byte is 1 %:
+            // integer division is what showed 0 % through a whole step of an install.
+            progress.setProgress(on ? InstallText.bar() : 0);
+            progressText.setText(on ? InstallText.summary(this) : "");
+            progressDetail.setText(on ? InstallText.detail(this) : "");
             progressDetail.setTextColor(GREY);
             return;
         }

@@ -92,6 +92,11 @@
     <string name="install_start">Prepare</string>
     <string name="install_failed">Preparing failed: %1$s</string>
     <string name="install_keep_open">Estimating the time left…</string>
+    <string name="install_waiting">waiting on the step: %1$d s without new data</string>
+    <string name="install_stalled">fwprep has stopped reporting</string>
+    <string name="install_stalled_hint">no new output for a while: see files/install.log in the app\'s data</string>
+    <string name="install_files">%1$d files</string>
+    <string name="install_failed_short">Preparing failed: %1$s</string>
     <string name="time_left">about %1$s left</string>
     <string name="notification_title_install">Preparing the iOS firmware</string>
     <string name="firmware_delete">Delete the download</string>
