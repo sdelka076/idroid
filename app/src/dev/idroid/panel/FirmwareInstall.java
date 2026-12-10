@@ -23,9 +23,10 @@ import java.util.Locale;
  *
  * <p>fwprep's stdout is the only account of how far it is (tools/fwprep/progress.go), and
  * InstallProgress reads it. What the process and the steps do beside those lines goes to
- * files/install.log, a few hundred bytes an attempt: the step, the last progress, how long
- * nothing moved, the exit status and the error. That log is what says why an install on a
- * phone that cannot be reached stopped.
+ * files/install.log — under a megabyte an attempt, one line per event and one per 30 s: the
+ * device and its free memory, the sources, the pid, the last progress, how long nothing has
+ * moved, the exit status and the error. That log is what says why an install on a phone
+ * nobody can attach to stopped.
  */
 final class FirmwareInstall {
     private static final String TAG = "iDroid";
@@ -105,7 +106,8 @@ final class FirmwareInstall {
             out.println("iDroid " + androidVersion() + " " + Build.MANUFACTURER + " " + Build.MODEL
                     + " (" + Build.DEVICE + "), " + abi());
             out.println("start " + stamp() + " free=" + status.freeBefore
-                    + " mem=" + Setup.totalMemory(context));
+                    + " storage=" + Setup.freeStorage(context) + " mem=" + Setup.totalMemory(context)
+                    + " avail=" + availableMemory());
             out.flush();
             if (!new File(fwprep).isFile())
                 throw new IOException("libfwprep.so is missing from the app (this APK cannot install)");
@@ -162,6 +164,11 @@ final class FirmwareInstall {
             if (exit != 0 || !finished) {
                 String why = model.error != null ? model.error : tail(new File(home, "fwprep.log"), 4);
                 if (why == null || why.isEmpty()) why = "fwprep exited with " + exit;
+                // A process that was killed says nothing itself: its status is the only clue,
+                // and on a phone the killer is Android's low memory killer (a huge install on
+                // a device that is also running Android) as often as a fault in fwprep.
+                if (exit == 137 || exit == 9)
+                    why += " (the process was killed: memory, or a signal)";
                 model.fail(why);
                 publish();
                 throw new IOException(why);
@@ -246,6 +253,13 @@ final class FirmwareInstall {
         } catch (IOException e) {
             return null;
         }
+    }
+
+    /** Memory Android has to give, as it reports it: what the low memory killer looks at. */
+    private long availableMemory() {
+        android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
+        context.getSystemService(android.app.ActivityManager.class).getMemoryInfo(m);
+        return m.availMem;
     }
 
     private static String stamp() {
