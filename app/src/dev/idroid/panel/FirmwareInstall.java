@@ -56,6 +56,11 @@ final class FirmwareInstall {
         return new File(Kernel.home(c), "root.new");
     }
 
+    /** Discards an interrupted staging tree before a missing firmware download is retried. */
+    static boolean discardStaging(Context c) {
+        return deleteTree(staging(c));
+    }
+
     /** The step under way, as its name in fwprep's terms, or null. */
     static String stepName() {
         int s = status.step;

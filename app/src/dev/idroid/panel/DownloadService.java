@@ -64,8 +64,21 @@ public final class DownloadService extends Service {
         wifi = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "iDroid:download");
         wifi.acquire();
         new Thread(() -> {
-            if (!FirmwareDownload.downloaded(this)) d.run();
-            else FirmwareDownload.status.phase = FirmwareDownload.Phase.DONE;
+            if (!FirmwareDownload.downloaded(this)) {
+                // An interrupted install is never resumed: fwprep starts over and deletes this
+                // staging tree. Remove it before fetching missing images, then recheck space.
+                if (!FirmwareInstall.discardStaging(this)) {
+                    FirmwareDownload.status.error = "cannot clear the incomplete install";
+                    FirmwareDownload.status.noSpace = false;
+                    FirmwareDownload.status.phase = FirmwareDownload.Phase.FAILED;
+                } else if (!Setup.storageOk(this)) {
+                    FirmwareDownload.status.error = "not enough free storage for download and install";
+                    FirmwareDownload.status.noSpace = true;
+                    FirmwareDownload.status.phase = FirmwareDownload.Phase.FAILED;
+                } else {
+                    d.run();
+                }
+            } else FirmwareDownload.status.phase = FirmwareDownload.Phase.DONE;
             if (FirmwareDownload.status.phase == FirmwareDownload.Phase.DONE && !Kernel.hasFirmware(this)) {
                 installing = new FirmwareInstall(this);
                 installing.run();

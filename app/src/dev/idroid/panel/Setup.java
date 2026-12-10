@@ -124,7 +124,10 @@ final class Setup {
 
     /** For testing the guide on a device without the room: a file `setup-ignore-space` beside the root. */
     static boolean storageOk(Context c) {
+        // An interrupted install's root.new is discarded before retrying a missing download;
+        // allow that cleanup to free space before enforcing the fresh-install threshold.
         return Kernel.hasFirmware(c) || freeStorage(c) >= STORAGE_NEEDED
+                || FirmwareInstall.staging(c).exists()
                 || new File(Kernel.home(c), "setup-ignore-space").exists();
     }
 
