@@ -22,15 +22,34 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: android-actions/setup-android@v3
-
       - name: Android toolchains
+        shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
-          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
-          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
-          test -x "$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
+          test -x "$SDKMANAGER"
+          packages=()
+          [[ -f "$SDK/platforms/android-36/android.jar" ]] || packages+=("platforms;android-36")
+          [[ -x "$SDK/build-tools/36.0.0/aapt2" ]] || packages+=("build-tools;36.0.0")
+          if (( ${#packages[@]} )); then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "${packages[@]}"
+          fi
+          NDK="${ANDROID_NDK_LATEST_HOME:-}"
+          if [[ ! -d "$NDK" ]]; then
+            NDK="$(find "$SDK/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -1 || true)"
+          fi
+          if [[ -z "$NDK" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "ndk;29.0.14206865"
+            NDK="$SDK/ndk/29.0.14206865"
+          fi
+          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+          test -f "$SDK/platforms/android-36/android.jar"
+          test -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
 
       - uses: actions/setup-go@v7
         with:
