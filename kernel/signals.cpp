@@ -327,8 +327,8 @@ ThreadHost* thread_prepare() {
   dump_signal_mask(SIG_UNBLOCK);
   // Apple's code signs pointers; with the address keys off every PAC* leaves the
   // pointer as it is and every AUT* passes, as the preprocessed cache expects.
-  if (prctl(60 /* PR_PAC_SET_ENABLED_KEYS */, 0xf, 0, 0, 0) != 0)
-    ILOG(kLoad, "PR_PAC_SET_ENABLED_KEYS failed (no PAuth or kernel < 5.13)");
+  if (prctl(60 /* PR_PAC_SET_ENABLED_KEYS */, 0, 0, 0, 0) != 0)
+    ILOG(kLoad, "PR_PAC_SET_ENABLED_KEYS failed; native PAuth semantics may remain enabled");
   return th;
 }
 
@@ -561,7 +561,7 @@ bool emulate_pauth(ucontext_t* uc) {
     }
     case arm64_compat::PAuthKind::kPacga: {
       const uint64_t data = pauth.rn == 31 ? 0 : m.regs[pauth.rn];
-      const uint64_t modifier = pauth.rm == 31 ? m.sp : m.regs[pauth.rm];
+      const uint64_t modifier = pauth.rm == 31 ? 0 : m.regs[pauth.rm];
       if (pauth.rd != 31)
         m.regs[pauth.rd] = arm64_compat::pacga_fallback(data, modifier, g_pacga_key[0], g_pacga_key[1]);
       m.pc += 4;

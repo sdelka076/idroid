@@ -52,6 +52,12 @@ int main() {
   ok &= expect(decode_pauth(0xD71F0886u, &pauth) && pauth.kind == PAuthKind::kBranch &&
                    pauth.rn == 4 && pauth.rm == 6,
                "decode BRAA registers");
+  ok &= expect(decode_pauth(0xD71F0C86u, &pauth) && pauth.kind == PAuthKind::kBranch &&
+                   pauth.rn == 4 && pauth.rm == 6,
+               "decode BRAB registers");
+  ok &= expect(decode_pauth(0xD73F0886u, &pauth) && pauth.kind == PAuthKind::kBranchLink &&
+                   pauth.rn == 4 && pauth.rm == 6,
+               "decode BLRAA registers");
   ok &= expect(decode_pauth(0xD63F093Fu, &pauth) && pauth.kind == PAuthKind::kBranchLink &&
                    pauth.rn == 9,
                "decode BLRAAZ register");

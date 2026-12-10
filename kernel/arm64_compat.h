@@ -42,7 +42,7 @@ inline bool decode_pauth(uint32_t instruction, PAuthInstruction* decoded) {
     return true;
   }
 
-  const uint32_t branch = instruction & 0xFFFFF800u;
+  const uint32_t branch = instruction & 0xFFFFFC00u;
   if (branch == 0xD71F0800u || branch == 0xD71F0C00u ||
       branch == 0xD73F0800u || branch == 0xD73F0C00u) {
     if (decoded) {
