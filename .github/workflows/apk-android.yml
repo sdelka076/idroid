@@ -77,22 +77,11 @@ jobs:
             app/src/dev/idroid/panel/ConsoleLog.java tests/host/ConsoleLogTest.java
           java -cp build/install-test dev.idroid.panel.ConsoleLogTest
 
-      # The app's Java, in one place and early: a compile error here is reported as an
-      # annotation (which needs no log download to be read) instead of a bare exit code
-      # at the end of the APK step.
+      # The app's Java, before the long parts of the build, through the one script that does
+      # it (also runnable on any machine with an android.jar): a compile error here is one
+      # line, not a failed APK step at the end.
       - name: javac (type-check the app)
-        run: |
-          set +e
-          JAR="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platforms/android-36/android.jar"
-          out=$(javac -encoding UTF-8 -Xdiags:verbose -cp "$JAR" -d build/typecheck \
-                  $(find app/src -name '*.java') 2>&1)
-          code=$?
-          if [ $code -ne 0 ]; then
-            msg=$(printf '%s' "$out" | head -25 | sed 's/%/%25/g' | tr '\n' '|')
-            echo "::error title=javac (app/src)::${msg}"
-            exit 1
-          fi
-          echo "javac: ok"
+        run: scripts/typecheck-app.sh
 
       - name: ARM64 fallback tests
         run: |
