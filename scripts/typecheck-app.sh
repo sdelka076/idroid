@@ -9,8 +9,25 @@
 # R is generated here from app/res (aapt2 makes the real one when the APK is built).
 set -e
 cd "$(dirname "$0")/.."
-JAR="${1:-${ANDROID_HOME:-$HOME/dev/env/android-sdk}/platforms/android-36/android.jar}"
-[ -f "$JAR" ] || { echo "typecheck-app.sh: no android.jar at $JAR" >&2; exit 2; }
+if [ -n "$1" ]; then
+    JAR="$1"
+else
+    JAR=
+    for p in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/dev/env/android-sdk" \
+             /usr/local/lib/android/sdk /opt/android-sdk /opt/android-sdk-linux; do
+        if [ -n "$p" ] && [ -f "$p/platforms/android-36/android.jar" ]; then
+            JAR="$p/platforms/android-36/android.jar"
+            break
+        fi
+    done
+    [ -n "$JAR" ] || JAR=$(ls -d /usr/local/lib/android/sdk/platforms/*/android.jar \
+        "${ANDROID_HOME:-/x}"/platforms/*/android.jar 2>/dev/null | sort -V | tail -1)
+fi
+if [ -z "$JAR" ] || [ ! -f "$JAR" ]; then
+    echo "typecheck-app.sh: no android.jar found; pass one as the first argument" >&2
+    echo "typecheck-app.sh: (or set ANDROID_HOME to an Android SDK)" >&2
+    exit 2
+fi
 OUT=build/typecheck
 rm -rf "$OUT" && mkdir -p "$OUT/src/dev/idroid/panel"
 python3 - "$OUT/src/dev/idroid/panel/R.java" <<'PY'

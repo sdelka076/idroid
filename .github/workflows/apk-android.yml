@@ -80,8 +80,20 @@ jobs:
       # The app's Java, before the long parts of the build, through the one script that does
       # it (also runnable on any machine with an android.jar): a compile error here is one
       # line, not a failed APK step at the end.
+      # (2>/dev/null hides the cartesian-product warning bash 4.4+ prints for PATH=/x*/platforms/*.)
       - name: javac (type-check the app)
-        run: scripts/typecheck-app.sh
+        run: |
+          out=$(sh scripts/typecheck-app.sh 2>&1)
+          status=$?
+          printf '%s\n' "$out"
+          if [ $status -ne 0 ]; then
+            # The first error line becomes the annotation, which is readable from `gh run view`
+            # even where the step logs are not downloadable.
+            first=$(printf '%s\n' "$out" | grep -m1 -E 'error:|no android.jar|Compilation failed' || true)
+            [ -n "$first" ] || first="scripts/typecheck-app.sh exited $status"
+            echo "::error title=javac check failed::$first"
+            exit $status
+          fi
 
       - name: ARM64 fallback tests
         run: |
