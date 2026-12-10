@@ -93,23 +93,55 @@ jobs:
             ls -l "build/gpu/$f"
           done
 
+      # Flat, so the APK job knows where each file goes.
+      - name: What the APK takes
+        if: success()
+        run: |
+          mkdir -p build/gpu-out
+          cp build/gpu/host/bin/gpu-host build/gpu/host/bin/reims-vgpu-compile \
+             build/gpu/host/lib/libreims_vgpu.so build/gpu/host/bin/record-device build/gpu-out/
+          ls -l build/gpu-out
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: gpu-host-linux
           path: |
-            build/gpu/host/bin/gpu-host
-            build/gpu/host/bin/reims-vgpu-compile
-            build/gpu/host/lib/libreims_vgpu.so
-            build/gpu/host/bin/record-device
+            build/gpu-out/
             build/gpu-build.log
           if-no-files-found: warn
 
   build:
+    # The GPU's host when it built, and the APK either way: the firmware install must not
+    # depend on an upstream Rust workspace.
+    needs: gpu-host
+    if: always() && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+
+      # The GPU path's host, built on a runner without Xcode (the job above). Absent when
+      # that job failed: the APK then says so in the guide instead of carrying a host that
+      # was not built.
+      - name: The GPU's host from the job above
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: gpu-host-linux
+          path: build/gpu-out
+
+      - name: Put the GPU's host where build-apk.sh takes it
+        run: |
+          if [ -f build/gpu-out/gpu-host ]; then
+            mkdir -p build/gpu/host/bin build/gpu/host/lib
+            cp build/gpu-out/gpu-host build/gpu-out/reims-vgpu-compile build/gpu-out/record-device \
+               build/gpu/host/bin/
+            cp build/gpu-out/libreims_vgpu.so build/gpu/host/lib/
+            ls -l build/gpu/host/bin build/gpu/host/lib
+          else
+            echo "::warning title=no gpu-host::the GPU host job gave nothing; this APK draws on the CPU"
+          fi
 
       - name: Android toolchains
         shell: bash
@@ -199,6 +231,17 @@ jobs:
           ! grep -q 'no Go: the app cannot prepare a downloaded firmware' build/apk-android.log
           unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libikernel.so'
           unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libfwprep.so'
+          # The GPU's host, when the job above built it: in the package, with its library.
+          if [ -f build/gpu/host/bin/gpu-host ]; then
+            unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libgpuhost.so'
+            unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libreims_vgpu.so'
+          fi
+          # Without iOS's Metal bundle it is carried, not used: the guide says which of the two
+          # is missing, and nothing may claim a GPU path that iOS cannot drive.
+          if unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libgpuhost.so'; then
+            unzip -l build/apk/idroid.apk | grep -q 'assets/gpu/reims-graphics.bundle' || \
+              echo "::warning title=GPU half-built::the host is in the APK, iOS's Metal bundle is not (Xcode)"
+          fi
           # The signature must be the repository's one key, always: a different key makes
           # Android refuse the update and demand the app be uninstalled, which takes the
           # downloaded firmware and the installed root with it.

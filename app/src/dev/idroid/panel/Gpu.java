@@ -51,6 +51,13 @@ final class Gpu {
             PanelView.console.note("files/no-gpu is here: iOS draws on the CPU");
             return Collections.emptyList();
         }
+        // The host's two halves travel together: the bundle is what iOS loads, and a host no
+        // driver reaches would be a process on the battery for nothing. A package made on
+        // Linux carries the host and not the bundle (Xcode builds that one).
+        if (!hasBundle(c)) {
+            PanelView.console.note("the package has gpu-host but no iOS Metal bundle: the CPU draws");
+            return Collections.emptyList();
+        }
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
@@ -102,7 +109,7 @@ final class Gpu {
      */
     static Probe probe(Context c) {
         File host = new File(c.getApplicationInfo().nativeLibraryDir, "libgpuhost.so");
-        if (!host.exists()) return Probe.NO_HOST;
+        if (!host.exists() || !hasBundle(c)) return Probe.NO_HOST;
         File dir = new File(Kernel.home(c), "gpu"), log = new File(Kernel.home(c), "gpu-probe.log");
         new File(dir, "tmp").mkdirs();
         log.delete();
@@ -143,6 +150,20 @@ final class Gpu {
         if (d != null) for (Display.Mode m : d.getSupportedModes()) fastest = Math.max(fastest, m.getRefreshRate());
         if (Math.round(fastest) > 60) Collections.addAll(o, "--refresh", String.valueOf(Math.round(fastest)));
         return o;
+    }
+
+    /** Does the package carry iOS's Metal bundle (assets/gpu, Xcode builds it)? */
+    private static boolean hasBundle(Context c) {
+        try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
+            for (Enumeration<? extends ZipEntry> all = apk.entries(); all.hasMoreElements(); ) {
+                String name = all.nextElement().getName();
+                if (name.startsWith(BUNDLE) && name.endsWith("/reims-graphics"))
+                    return true;
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "cannot read the package's assets", e);
+        }
+        return false;
     }
 
     /**
