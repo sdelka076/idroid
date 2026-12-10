@@ -173,9 +173,12 @@ public final class SetupActivity extends Activity {
 
         String missing = Setup.missingCpuFeatures();
         ok &= missing == null;
-        item(R.string.device_cpu, missing == null ? getString(R.string.device_cpu_ok)
-                : missing.isEmpty() ? getString(R.string.device_cpu_not64)
-                : getString(R.string.device_cpu_bad, missing), missing == null ? GREEN : RED);
+        String emulated = Setup.missingEmulatedCpuFeatures();
+        String cpuText = missing != null ? (missing.isEmpty() ? getString(R.string.device_cpu_not64)
+                : getString(R.string.device_cpu_bad, missing))
+                : emulated != null ? getString(R.string.device_cpu_compat, emulated)
+                : getString(R.string.device_cpu_ok);
+        item(R.string.device_cpu, cpuText, missing != null ? RED : emulated != null ? AMBER : GREEN);
 
         boolean kernel = Setup.kernelOk();
         ok &= kernel;

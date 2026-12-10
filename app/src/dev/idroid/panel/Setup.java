@@ -36,8 +36,10 @@ final class Setup {
     static final long STORAGE_NEEDED = 25_000_000_000L;
     /** Less memory than an 8 GB device reports (part of it is the kernel's and the GPU's). */
     static final long MEMORY_RECOMMENDED = 7L << 30;
-    /** The processor's features ikernel needs (README): LSE atomics, RCpc, JSCVT, PAuth. */
-    private static final String[] CPU_FEATURES = {"atomics", "lrcpc", "jscvt", "paca", "pacg"};
+    /** The processor features ikernel cannot currently emulate. */
+    private static final String[] REQUIRED_CPU_FEATURES = {"atomics", "lrcpc"};
+    /** Experimental signal-handler fallbacks; these are not yet validated on every SoC. */
+    private static final String[] EMULATED_CPU_FEATURES = {"jscvt", "paca", "pacg"};
 
     private Setup() { }
 
@@ -70,8 +72,13 @@ final class Setup {
 
     // ---- the device ----
 
-    /** null where every feature is there; else the missing ones, or "" for a processor not 64-bit ARM. */
-    static String missingCpuFeatures() {
+    /** null where all non-emulatable features are present; "" means not 64-bit ARM. */
+    static String missingCpuFeatures() { return missingCpuFeatures(REQUIRED_CPU_FEATURES); }
+
+    /** Optional host features for which ikernel has experimental instruction fallbacks. */
+    static String missingEmulatedCpuFeatures() { return missingCpuFeatures(EMULATED_CPU_FEATURES); }
+
+    private static String missingCpuFeatures(String[] required) {
         boolean arm64 = false;
         for (String abi : Build.SUPPORTED_64_BIT_ABIS) arm64 |= abi.equals("arm64-v8a");
         if (!arm64) return "";
@@ -86,7 +93,7 @@ final class Setup {
             return null;  // not to be told: do not stand in the way
         }
         StringBuilder missing = new StringBuilder();
-        for (String f : CPU_FEATURES)
+        for (String f : required)
             if (!have.contains(f)) missing.append(missing.length() > 0 ? ", " : "").append(f);
         return missing.length() > 0 ? missing.toString() : null;
     }

@@ -17,7 +17,8 @@
     <string name="device_title">设备检查</string>
     <string name="device_body">iOS 直接在这台设备的处理器上运行，需要：</string>
     <string name="device_cpu">处理器</string>
-    <string name="device_cpu_ok">64 位 ARM，支持 iOS 用到的指令</string>
+    <string name="device_cpu_ok">64 位 ARM，具备必需指令</string>
+    <string name="device_cpu_compat">%1$s 使用实验性软件兼容层；仍可能遇到未模拟的指令并崩溃。</string>
     <string name="device_cpu_bad">缺少：%1$s。iOS 无法在这个处理器上运行。</string>
     <string name="device_cpu_not64">不是 64 位 ARM 处理器，iOS 无法运行。</string>
     <string name="device_kernel">Linux 内核</string>

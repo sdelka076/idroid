@@ -41,5 +41,31 @@ int main() {
   r = fjcvtzs(std::numeric_limits<double>::infinity());
   ok &= expect(r.value == 0 && r.inexact && r.invalid, "convert infinity to zero");
 
+  using idroid::arm64_compat::PAuthInstruction;
+  using idroid::arm64_compat::PAuthKind;
+  using idroid::arm64_compat::decode_pauth;
+  PAuthInstruction pauth{};
+  ok &= expect(decode_pauth(0xDAC10020u, &pauth) && pauth.kind == PAuthKind::kNoop,
+               "decode PACIA as a key-disabled no-op");
+  ok &= expect(decode_pauth(0xDAC143E5u, &pauth) && pauth.kind == PAuthKind::kNoop,
+               "decode XPACI with a nonzero destination");
+  ok &= expect(decode_pauth(0xD71F0886u, &pauth) && pauth.kind == PAuthKind::kBranch &&
+                   pauth.rn == 4 && pauth.rm == 6,
+               "decode BRAA registers");
+  ok &= expect(decode_pauth(0xD63F093Fu, &pauth) && pauth.kind == PAuthKind::kBranchLink &&
+                   pauth.rn == 9,
+               "decode BLRAAZ register");
+  ok &= expect(decode_pauth(0xD65F0BFFu, &pauth) && pauth.kind == PAuthKind::kBranch &&
+                   pauth.rn == 30,
+               "decode RETAA");
+  const uint32_t pacgaInstruction = 0x9AC03000u | (4u << 16) | (3u << 5) | 2u;
+  ok &= expect(decode_pauth(pacgaInstruction, &pauth) && pauth.kind == PAuthKind::kPacga &&
+                   pauth.rd == 2 && pauth.rn == 3 && pauth.rm == 4,
+               "decode PACGA registers");
+  const uint64_t pacga = idroid::arm64_compat::pacga_fallback(1, 2, 3, 4);
+  ok &= expect((pacga & 0xFFFFFFFFull) == 0 && pacga == idroid::arm64_compat::pacga_fallback(1, 2, 3, 4) &&
+                   pacga != idroid::arm64_compat::pacga_fallback(1, 3, 3, 4),
+               "PACGA fallback is stable and keyed");
+
   return ok ? 0 : 1;
 }

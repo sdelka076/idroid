@@ -80,6 +80,8 @@ void stop_if_suspended(ThreadHost* th, ucontext_t* uc);
 // thread that will run guest code takes it in thread_prepare).
 int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg);
 
+// Initializes the per-process software PACGA key before guest code/forks run.
+void init_pauth_fallback_key();
 // Installs the signal handlers (process-wide) and the seccomp filter that traps every
 // `svc` issued from the guest range (inherited by new threads and forks).
 void install_signal_handlers();

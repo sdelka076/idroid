@@ -19,7 +19,8 @@
     <string name="device_title">This device</string>
     <string name="device_body">iOS runs directly on this device\'s processor. It needs:</string>
     <string name="device_cpu">Processor</string>
-    <string name="device_cpu_ok">64-bit ARM with the instructions iOS uses</string>
+    <string name="device_cpu_ok">64-bit ARM with the required instructions</string>
+    <string name="device_cpu_compat">Experimental fallback for %1$s. Some iOS instructions may still crash.</string>
     <string name="device_cpu_bad">Missing: %1$s. iOS cannot run on this processor.</string>
     <string name="device_cpu_not64">Not a 64-bit ARM processor. iOS cannot run on it.</string>
     <string name="device_kernel">Linux kernel</string>

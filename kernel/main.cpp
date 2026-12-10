@@ -134,6 +134,7 @@ int main(int argc, char** argv) {
   snprintf(g_exe_path, sizeof g_exe_path, "%s", program);
 
   log_init();
+  init_pauth_fallback_key();
   if (scratch) path::set_shm_parent(scratch);
   path::set_root(root);
   {

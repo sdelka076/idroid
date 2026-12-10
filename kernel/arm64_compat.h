@@ -17,6 +17,95 @@ struct FjcvtzsResult {
   bool fpsrInexact;   // Fractional input raises FPSR.IXC; negative zero alone does not.
 };
 
+enum class PAuthKind : uint8_t { kNone, kNoop, kBranch, kBranchLink, kPacga };
+
+struct PAuthInstruction {
+  PAuthKind kind = PAuthKind::kNone;
+  unsigned rd = 0;
+  unsigned rn = 0;
+  unsigned rm = 0;
+};
+
+// When address-authentication keys are disabled (the mode ikernel requests), PAC/AUT and
+// XPAC instructions are identity operations. Authenticated branches are plain branches.
+// PACGA is handled separately with a per-process software key when the host lacks FEAT_PACG.
+inline bool decode_pauth(uint32_t instruction, PAuthInstruction* decoded) {
+  const uint32_t dataOp = instruction & 0xFFFFFC00u;
+  if (dataOp >= 0xDAC10000u && dataOp <= 0xDAC11C00u &&
+      ((dataOp - 0xDAC10000u) & 0x3FFu) == 0) {
+    if (decoded) decoded->kind = PAuthKind::kNoop;
+    return true;  // PACIA/B, PACDA/B, AUTIA/B, AUTDA/B
+  }
+  if ((instruction & 0xFFFFFFE0u) == 0xDAC143E0u ||
+      (instruction & 0xFFFFFFE0u) == 0xDAC147E0u) {
+    if (decoded) decoded->kind = PAuthKind::kNoop;  // XPACI/XPACD
+    return true;
+  }
+
+  const uint32_t branch = instruction & 0xFFFFF800u;
+  if (branch == 0xD71F0800u || branch == 0xD71F0C00u ||
+      branch == 0xD73F0800u || branch == 0xD73F0C00u) {
+    if (decoded) {
+      decoded->kind = (branch & 0x00200000u) ? PAuthKind::kBranchLink : PAuthKind::kBranch;
+      decoded->rn = (instruction >> 5) & 31;
+      decoded->rm = instruction & 31;
+    }
+    return true;  // BRAA/BRAB, BLRAA/BLRAB
+  }
+  const uint32_t branchZero = instruction & 0xFFFFFC1Fu;
+  if (branchZero == 0xD61F081Fu || branchZero == 0xD61F0C1Fu ||
+      branchZero == 0xD63F081Fu || branchZero == 0xD63F0C1Fu) {
+    if (decoded) {
+      decoded->kind = (branchZero & 0x00200000u) ? PAuthKind::kBranchLink : PAuthKind::kBranch;
+      decoded->rn = (instruction >> 5) & 31;
+      decoded->rm = 31;  // zero modifier
+    }
+    return true;  // BRAAZ/BRABZ, BLRAAZ/BLRABZ
+  }
+  if (instruction == 0xD65F0BFFu || instruction == 0xD65F0FFFu) {
+    if (decoded) {
+      decoded->kind = PAuthKind::kBranch;
+      decoded->rn = 30;  // RETAA/RETAB
+    }
+    return true;
+  }
+
+  if ((instruction & 0xFFE0FC00u) == 0x9AC03000u) {
+    if (decoded) {
+      decoded->kind = PAuthKind::kPacga;
+      decoded->rd = instruction & 31;
+      decoded->rn = (instruction >> 5) & 31;
+      decoded->rm = (instruction >> 16) & 31;
+    }
+    return true;
+  }
+  return false;
+}
+
+inline uint64_t pacga_fallback(uint64_t data, uint64_t modifier, uint64_t key0, uint64_t key1) {
+  // PACGA returns a 32-bit code in bits 63:32. This SipHash-based fallback is not an
+  // architectural PAC and must not be treated as a security boundary; it provides a
+  // stable per-process opaque value when the host has no generic authentication key.
+  auto rotl = [](uint64_t x, int b) { return (x << b) | (x >> (64 - b)); };
+  uint64_t v0 = 0x736f6d6570736575ull ^ key0;
+  uint64_t v1 = 0x646f72616e646f6dull ^ key1;
+  uint64_t v2 = 0x6c7967656e657261ull ^ key0;
+  uint64_t v3 = 0x7465646279746573ull ^ key1;
+  auto round = [&] {
+    v0 += v1; v1 = rotl(v1, 13); v1 ^= v0; v0 = rotl(v0, 32);
+    v2 += v3; v3 = rotl(v3, 16); v3 ^= v2;
+    v0 += v3; v3 = rotl(v3, 21); v3 ^= v0;
+    v2 += v1; v1 = rotl(v1, 17); v1 ^= v2; v2 = rotl(v2, 32);
+  };
+  v3 ^= data; round(); round(); v0 ^= data;
+  v3 ^= modifier; round(); round(); v0 ^= modifier;
+  constexpr uint64_t finalBlock = 16ull << 56;
+  v3 ^= finalBlock; round(); round(); v0 ^= finalBlock;
+  v2 ^= 0xFF;
+  round(); round(); round(); round();
+  return (v0 ^ v1 ^ v2 ^ v3) & 0xFFFFFFFF00000000ull;
+}
+
 inline bool decode_fjcvtzs(uint32_t instruction, unsigned* rd, unsigned* rn) {
   if ((instruction & kFjcvtzsMask) != kFjcvtzsOpcode) return false;
   if (rd) *rd = instruction & 31;

@@ -9,6 +9,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/random.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -38,7 +39,26 @@ namespace {
 // Host-TLS mirror of this thread's ThreadHost so idroid_enter_guest_regs can load
 // ThreadHost* into TPIDR_EL0 even when called from a regular host pthread stack.
 thread_local ThreadHost* g_tls_th = nullptr;
+uint64_t g_pacga_key[2]{};
 }  // namespace
+
+void init_pauth_fallback_key() {
+  size_t done = 0;
+  auto* bytes = reinterpret_cast<uint8_t*>(g_pacga_key);
+  while (done < sizeof g_pacga_key) {
+    ssize_t n = getrandom(bytes + done, sizeof g_pacga_key - done, 0);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
+    done += static_cast<size_t>(n);
+  }
+  if (done != sizeof g_pacga_key) {
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    g_pacga_key[0] = (static_cast<uint64_t>(now.tv_sec) << 32) ^ now.tv_nsec ^ getpid();
+    g_pacga_key[1] = (reinterpret_cast<uint64_t>(&g_pacga_key) << 17) ^
+                     (static_cast<uint64_t>(now.tv_nsec) << 32) ^ gettid();
+  }
+}
 
 int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
   sigset_t set, old;
@@ -520,6 +540,39 @@ Aarch64FpsimdContext* find_fpsimd_context(ucontext_t* uc) {
   return nullptr;
 }
 
+bool emulate_pauth(ucontext_t* uc) {
+  auto& m = uc->uc_mcontext;
+  uint32_t instruction;
+  memcpy(&instruction, reinterpret_cast<void*>(m.pc), sizeof instruction);
+  arm64_compat::PAuthInstruction pauth{};
+  if (!arm64_compat::decode_pauth(instruction, &pauth)) return false;
+
+  switch (pauth.kind) {
+    case arm64_compat::PAuthKind::kNoop:
+      // thread_prepare disables IA/IB/DA/DB keys; XPAC on an unsigned pointer is also a no-op.
+      m.pc += 4;
+      return true;
+    case arm64_compat::PAuthKind::kBranch:
+    case arm64_compat::PAuthKind::kBranchLink: {
+      const uint64_t target = pauth.rn == 31 ? 0 : m.regs[pauth.rn];
+      if (pauth.kind == arm64_compat::PAuthKind::kBranchLink) m.regs[30] = m.pc + 4;
+      m.pc = target;
+      return true;
+    }
+    case arm64_compat::PAuthKind::kPacga: {
+      const uint64_t data = pauth.rn == 31 ? 0 : m.regs[pauth.rn];
+      const uint64_t modifier = pauth.rm == 31 ? m.sp : m.regs[pauth.rm];
+      if (pauth.rd != 31)
+        m.regs[pauth.rd] = arm64_compat::pacga_fallback(data, modifier, g_pacga_key[0], g_pacga_key[1]);
+      m.pc += 4;
+      return true;
+    }
+    case arm64_compat::PAuthKind::kNone:
+      return false;
+  }
+  return false;
+}
+
 bool emulate_jscvt(ucontext_t* uc) {
   auto& m = uc->uc_mcontext;
   uint32_t instruction;
@@ -680,7 +733,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       return;
     }
     case SIGILL:
-      if (emulate_jscvt(uc) || emulate_sysreg(uc)) return;
+      if (emulate_jscvt(uc) || emulate_pauth(uc) || emulate_sysreg(uc)) return;
       crash_report(sig, si, uc, "illegal instruction");
       break;
     case SIGTRAP:
