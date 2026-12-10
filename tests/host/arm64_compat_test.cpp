@@ -73,5 +73,29 @@ int main() {
                    pacga != idroid::arm64_compat::pacga_fallback(1, 3, 3, 4),
                "PACGA fallback is stable and keyed");
 
+  // The HINT-space forms: with the address keys off they do nothing, and before this was
+  // handled they were the SIGILL that stopped an install in newfs_apfs (whose crash report
+  // names the PC but not the instruction's meaning).
+  ok &= expect(decode_pauth(0xD503211Fu, &pauth) && pauth.kind == PAuthKind::kHint,
+               "decode PACIA1716");
+  ok &= expect(decode_pauth(0xD503215Fu, &pauth) && pauth.kind == PAuthKind::kHint,
+               "decode AUTIA1716");
+  ok &= expect(decode_pauth(0xD503213Fu, &pauth) && pauth.kind == PAuthKind::kHint,
+               "decode PACIAZ");
+  ok &= expect(decode_pauth(0xD503233Fu, &pauth) && pauth.kind == PAuthKind::kHint,
+               "decode PACIBZ");
+  // NOP itself (HINT #0) is in the same space and must stay a NOP, not become a branch.
+  ok &= expect(decode_pauth(0xD503201Fu, &pauth) && pauth.kind == PAuthKind::kHint,
+               "decode NOP as a hint");
+  // HINT #20 is /etc/hint, still a HINT: no register, no branch.
+  ok &= expect(decode_pauth(0xD5032A1Fu, &pauth) && pauth.kind == PAuthKind::kHint,
+               "decode HINT #20");
+  // Outside the HINT space nothing is claimed, so the SIGILL path still reports it.
+  // ISB (0xD5033FDF) has op1 = 3: a barrier, not a HINT, and not for this decoder.
+  ok &= expect(!decode_pauth(0xD5033FDFu, &pauth), "reject ISB (a barrier, not a HINT)");
+  // A load/compare must never be taken for a hint (the mask requires bits 31:12 and 4:0).
+  ok &= expect(!decode_pauth(0xF9400000u, &pauth), "reject LDR (a load)");
+  ok &= expect(!decode_pauth(0xD65F03C0u, &pauth), "reject RET (not a PAC form)");
+
   return ok ? 0 : 1;
 }

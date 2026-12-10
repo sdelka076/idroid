@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,13 @@ import (
 // computer): what the system has made since is kept, except where it says otherwise.
 // lockscreen leaves the phone's lock screen as the firmware has it.
 func prepareData(root, ikernel string, lockscreen bool) error {
+	return prepareDataLog(root, ikernel, lockscreen, nil)
+}
+
+// prepareDataLog is prepareData, keeping what the steps that run another program said (the
+// guest's newfs_apfs writes its crash report — the instruction, the image, the registers —
+// to the same stream as its output). Without the log a failed format is a single line.
+func prepareDataLog(root, ikernel string, lockscreen bool, log io.Writer) error {
 	v := filepath.Join(root, "private/var")
 	// The xART gigalocker SEP makes at restore, named after the platform UUID (gethostuuid).
 	if err := os.MkdirAll(filepath.Join(root, "private/xarts"), 0o755); err != nil {
@@ -46,7 +54,7 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 		return err
 	}
 
-	if err := makeDisk(root, ikernel); err != nil {
+	if err := makeDisk(root, ikernel, log); err != nil {
 		return err
 	}
 
@@ -209,7 +217,12 @@ func markMigrated(root, v string) error {
 // newfs_apfs does, once (an image that is there is kept). The files live in the host
 // directory, not in the image: the image is what a raw read of the disk sees, which is what
 // the boot-time fsck checks.
-func makeDisk(root, ikernel string) error {
+// formatLogLines is how much of newfs_apfs' output a failed format keeps: its own words and
+// the beginning of a crash report (the signal line and the first registers), not the whole
+// of it.
+const formatLogLines = 24
+
+func makeDisk(root, ikernel string, log io.Writer) error {
 	disks := filepath.Join(filepath.Dir(root), "disks")
 	image := filepath.Join(disks, "disk0s1")
 	if info, err := os.Stat(image); err == nil && info.Size() > 0 {
@@ -239,6 +252,10 @@ func makeDisk(root, ikernel string) error {
 	cmd.Dir = filepath.Dir(root)
 	out, err := cmd.CombinedOutput()
 	os.RemoveAll(scratch)
+	if log != nil {
+		// What newfs_apfs said, and what ikernel logged beside it (a guest crash report).
+		fmt.Fprintf(log, "newfs_apfs: %v\n%s\n", err, tailLines(out, formatLogLines))
+	}
 	magic := make([]byte, 4)
 	if g, e := os.Open(image); e == nil {
 		g.ReadAt(magic, 32)
@@ -246,7 +263,8 @@ func makeDisk(root, ikernel string) error {
 	}
 	if string(magic) != "NXSB" {
 		os.Remove(image)
-		return fmt.Errorf("newfs_apfs did not format disk0s1 (%v): %s", err, lastLines(out, 10))
+		// The first lines: the signal, then what it says of the instruction and the image.
+		return fmt.Errorf("newfs_apfs did not format disk0s1 (%v): %s", err, crashLines(out, 4))
 	}
 	return nil
 }
@@ -297,6 +315,43 @@ func touch(path string) error {
 	return os.Chtimes(path, now, now)
 }
 
+// crashLines is the lines of b worth keeping for a report, one line: ikernel's own account
+// (the signal, the instruction, the registers) if it has one, else the last lines the
+// program printed. A crash report is what makes a SIGILL in newfs_apfs actionable: the PC
+// alone is not (the same program boots everywhere else).
+func crashLines(b []byte, n int) string {
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "ikernel:") || strings.Contains(line, "insn ") {
+			end := min(len(lines), i+n)
+			return joinLines(lines[i:end])
+		}
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return joinLines(lines)
+}
+
+func joinLines(lines []string) string {
+	var kept []string
+	for _, line := range lines {
+		if s := strings.TrimSpace(line); s != "" {
+			kept = append(kept, s)
+		}
+	}
+	return strings.Join(kept, " | ")
+}
+
+// tailLines is the last n lines of b.
+func tailLines(b []byte, n int) string {
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
 func dataCmd(args []string) error {
 	fl := flag.NewFlagSet("data", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
@@ -306,5 +361,5 @@ func dataCmd(args []string) error {
 	if *root == "" || *ikernel == "" || fl.NArg() != 0 {
 		usage()
 	}
-	return prepareData(*root, *ikernel, *lockscreen)
+	return prepareDataLog(*root, *ikernel, *lockscreen, os.Stderr)
 }

@@ -488,6 +488,36 @@ bool probe_hit(ucontext_t* uc) {
   return false;
 }
 
+// Where in the shared cache a guest address is: the image's name (from the cache's own
+// image table) and the offset into it, as an address llvm-addr2line wants. A crash inside
+// newfs_apfs is otherwise a bare PC: an instruction word, an image name and an offset turn
+// it into "this one instruction, in this library, at this offset".
+bool image_at(uint64_t pc, char* name, size_t cap, uint64_t* off) {
+  if (!g_cache.base || !g_cache.size) return false;
+  uint32_t images[2];
+  memcpy(images, reinterpret_cast<const void*>(g_cache.base + 0x1c0), sizeof images);
+  if (images[1] == 0 || images[1] > 20000) return false;
+  struct Info { uint64_t address, mod_time, inode; uint32_t path_offset, pad; };
+  for (uint32_t idx = 0; idx < images[1]; ++idx) {
+    Info info{};
+    memcpy(&info, reinterpret_cast<const void*>(g_cache.base + images[0] + idx * sizeof info), sizeof info);
+    const char* path = reinterpret_cast<const char*>(g_cache.base + info.path_offset);
+    // The table is in address order: an image covers from its address to the next one's.
+    uint64_t end = g_cache.base + g_cache.size;
+    if (idx + 1 < images[1]) {
+      Info next{};
+      memcpy(&next, reinterpret_cast<const void*>(g_cache.base + images[0] + (idx + 1) * sizeof info), sizeof next);
+      end = next.address;
+    }
+    if (pc >= info.address && pc < end) {
+      snprintf(name, cap, "%s", path);
+      *off = pc - info.address;
+      return true;
+    }
+  }
+  return false;
+}
+
 void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
   auto& m = uc->uc_mcontext;
   if (sig == SIGTRAP || sig == SIGSEGV) kevent::dump_recent();
@@ -500,6 +530,16 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
          (unsigned long long)(i + 2 < 31 ? m.regs[i + 2] : 0), i + 3,
          (unsigned long long)(i + 3 < 31 ? m.regs[i + 3] : 0));
   log_guest_frames(m.regs[29]);
+  // The instruction itself: without it a SIGILL in code ikernel has no source for is a
+  // report nobody can act on (decode it: aarch64-linux-gnu-objdump -D -b binary).
+  uint32_t insn = 0;
+  if (vm::in_guest(m.pc)) memcpy(&insn, reinterpret_cast<void*>(m.pc), sizeof insn);
+  char image[256] = "";
+  uint64_t off = 0;
+  if (image_at(m.pc, image, sizeof image, &off))
+    logf("  insn %08x at %s+%#llx", insn, image, (unsigned long long)off);
+  else
+    logf("  insn %08x at pc %#llx (not in the shared cache)", insn, (unsigned long long)m.pc);
   log_crash_messages();
 }
 
@@ -567,6 +607,10 @@ bool emulate_pauth(ucontext_t* uc) {
       m.pc += 4;
       return true;
     }
+    case arm64_compat::PAuthKind::kHint:
+      // A HINT (PACIA1716 and the like): nothing to do with the keys off.
+      m.pc += 4;
+      return true;
     case arm64_compat::PAuthKind::kNone:
       return false;
   }

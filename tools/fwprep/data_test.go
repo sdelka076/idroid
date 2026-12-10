@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/blacktop/go-plist"
@@ -258,5 +259,30 @@ func TestPruneLaunchdCache(t *testing.T) {
 	os.Remove(filepath.Join(xpcDir, ".launchd.pruned"))
 	if err := pruneLaunchdCache(root); err != nil {
 		t.Fatalf("re-prune from .orig: %v", err)
+	}
+}
+
+// A failed format keeps the crash report, not a random frame: the signal line and the
+// instruction are what say which instruction stopped newfs_apfs (the PC alone does not).
+func TestCrashLinesKeepTheReport(t *testing.T) {
+	out := []byte("newfs_apfs: initializing\n" +
+		"ikernel: guest illegal instruction (newfs_apfs pid 12): signal 4 code 2 pc 0x1a960d4d8 lr 0x1a960d4a0 sp 0x1 l1 fault 0x0\n" +
+		"  x0 0000000000000000 x1 0000000000000001\n" +
+		"  frame  7 0x1a960d4d8\n" +
+		"  insn 00000000 at /usr/sbin/newfs_apfs+0x1234\n")
+	got := crashLines(out, 4)
+	if !strings.Contains(got, "illegal instruction") || !strings.Contains(got, "insn 00000000") {
+		t.Fatalf("the report's own lines were not kept: %q", got)
+	}
+	if strings.Contains(got, "\n") {
+		t.Fatalf("one line expected: %q", got)
+	}
+}
+
+// Without a report, the program's last words are kept (a usage line, an errno).
+func TestCrashLinesWithoutReport(t *testing.T) {
+	got := crashLines([]byte("a\nb\nc\nd\ne\n"), 2)
+	if got != "d | e" {
+		t.Fatalf("last lines: %q", got)
 	}
 }

@@ -17,7 +17,14 @@ struct FjcvtzsResult {
   bool fpsrInexact;   // Fractional input raises FPSR.IXC; negative zero alone does not.
 };
 
-enum class PAuthKind : uint8_t { kNone, kNoop, kBranch, kBranchLink, kPacga };
+enum class PAuthKind : uint8_t {
+  kNone,
+  kNoop,        // PAC*/AUT*/XPAC*: identity with the keys off
+  kBranch,      // BRAA*/RETAA: a plain branch
+  kBranchLink,  // BLRAA*
+  kPacga,       // the one PAC with a software fallback
+  kHint,        // a HINT: PACIA1716/AUTIA1716 and the like, NOP with the keys off
+};
 
 struct PAuthInstruction {
   PAuthKind kind = PAuthKind::kNone;
@@ -29,6 +36,10 @@ struct PAuthInstruction {
 // When address-authentication keys are disabled (the mode ikernel requests), PAC/AUT and
 // XPAC instructions are identity operations. Authenticated branches are plain branches.
 // PACGA is handled separately with a per-process software key when the host lacks FEAT_PACG.
+//
+// Every form FEAT_PAuth defines is here, because one that is missing is a SIGILL in the
+// middle of an install on a phone whose CPU has no pointer authentication of its own: the
+// report of such a crash names the PC and the registers but not which instruction it was.
 inline bool decode_pauth(uint32_t instruction, PAuthInstruction* decoded) {
   const uint32_t dataOp = instruction & 0xFFFFFC00u;
   if (dataOp >= 0xDAC10000u && dataOp <= 0xDAC11C00u &&
@@ -77,6 +88,16 @@ inline bool decode_pauth(uint32_t instruction, PAuthInstruction* decoded) {
       decoded->rn = (instruction >> 5) & 31;
       decoded->rm = (instruction >> 16) & 31;
     }
+    return true;
+  }
+
+  // HINT space. FEAT_PAuth gives some of these a meaning — PACIA1716, PACIB1716,
+  // AUTIA1716, AUTIB1716, PACIAZ, PACIBZ, AUTIAZ, AUTIBZ, and the SVE aliases — and with the
+  // keys off each is a no-op. The space is architecturally all no-ops (HINT #n with an
+  // unknown n does nothing), so the whole of it can be stepped over, which is what the
+  // linker's PLT stubs and libc's setjmp/longjmp need when the guest rides a HINT.
+  if ((instruction & 0xFFFFF01Fu) == 0xD503201Fu) {
+    if (decoded) decoded->kind = PAuthKind::kHint;
     return true;
   }
   return false;

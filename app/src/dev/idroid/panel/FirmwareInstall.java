@@ -128,6 +128,7 @@ final class FirmwareInstall {
             if (stopped) process.destroy();
             boolean finished = false;
             long wrote = System.nanoTime();
+            java.util.List<String> said = new java.util.ArrayList<>();
             try (BufferedReader r = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                 for (String line; (line = r.readLine()) != null; ) {
                     long now = System.nanoTime();
@@ -141,11 +142,15 @@ final class FirmwareInstall {
                             wrote = now;
                         }
                     } else {
-                        // Anything else fwprep prints is kept, a line at a time, bounded.
+                        // Anything else fwprep prints is kept, a line at a time, bounded;
+                        // the last few are kept in memory too, because a failure's own
+                        // words are there (what newfs_apfs said before it stopped).
                         if (log.length() < LOG_BYTES) {
                             out.println("out " + line);
                             out.flush();
                         }
+                        said.add(line);
+                        while (said.size() > 6) said.remove(0);
                     }
                 }
             }
@@ -162,7 +167,11 @@ final class FirmwareInstall {
                 return false;
             }
             if (exit != 0 || !finished) {
-                String why = model.error != null ? model.error : tail(new File(home, "fwprep.log"), 4);
+                // The process's own words first: "newfs_apfs did not format disk0s1 (...)"
+                // and the crash report line after it say what to fix; the exit status says
+                // nothing. fwprep.log is the fallback for what stderr alone holds.
+                String own = String.join(" | ", said);
+                String why = own.isEmpty() ? tail(new File(home, "fwprep.log"), 4) : own;
                 if (why == null || why.isEmpty()) why = "fwprep exited with " + exit;
                 // A process that was killed says nothing itself: its status is the only clue,
                 // and on a phone the killer is Android's low memory killer (a huge install on
@@ -195,6 +204,8 @@ final class FirmwareInstall {
         } finally {
             process = null;
             append("end " + stamp() + " free=" + Setup.freeStorage(context) + " " + model.diagnostic(System.nanoTime()));
+            String stderr = tail(new File(Kernel.home(context), "fwprep.log"), 12);
+            if (stderr != null && !stderr.isEmpty()) append("stderr " + stderr);
         }
     }
 

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"flag"
 	"fmt"
 	"os"
@@ -102,7 +101,10 @@ func install(args []string) error {
 	}
 
 	step("data")
-	if err := prepareData(*root, *ikernel, false); err != nil {
+	// What newfs_apfs said (and ikernel's report of a guest crash in it) goes to this
+	// process's stderr, which is files/fwprep.log beside the install's own log: a format
+	// that fails says which instruction of newfs_apfs it was, not just that it failed.
+	if err := prepareDataLog(*root, *ikernel, false, os.Stderr); err != nil {
 		return fmt.Errorf("data volume: %w", err)
 	}
 
@@ -129,12 +131,4 @@ func writePlist(path string, v any) error {
 		return err
 	}
 	return os.WriteFile(path, b, 0o644)
-}
-
-func lastLines(b []byte, n int) string {
-	lines := bytes.Split(bytes.TrimSpace(b), []byte("\n"))
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	return string(bytes.Join(lines, []byte("\n")))
 }
