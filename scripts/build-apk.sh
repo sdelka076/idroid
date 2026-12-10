@@ -14,16 +14,22 @@ rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
 # What this build carries, said in the manifest so that the app can show it (Components.java):
 # no Xcode here means no sound driver and no IPA installer, and no build/gpu means no GPU.
 # (if statements, not "test && assign": under set -e a false test in a && chain ends the script)
+# Two separate things, said separately: the host (Linux and an NDK build it; no Xcode) and the
+# iOS Metal bundle it would draw for (that one is compiled with Xcode alone). An APK with the
+# host and no bundle carries a program nothing starts yet -- the guide names it as such.
+has_gpu_host=false
+if [ -f build/gpu/host/bin/gpu-host ]; then has_gpu_host=true; fi
 has_gpu=false
-if [ -f build/gpu/host/bin/gpu-host ] && [ -d build/gpu/bundle/reims-graphics.bundle ]; then has_gpu=true; fi
+if [ "$has_gpu_host" = true ] && [ -d build/gpu/bundle/reims-graphics.bundle ]; then has_gpu=true; fi
 has_audio=false
 if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then has_audio=true; fi
 has_installer=false
 if [ -f build/guest-installer/idroid-installd ]; then has_installer=true; fi
 MANIFEST="$O/AndroidManifest.xml"
-sed -e "s|__IDROID_GPU__|$has_gpu|" -e "s|__IDROID_AUDIO__|$has_audio|" \
+sed -e "s|__IDROID_GPU__|$has_gpu|" -e "s|__IDROID_GPU_HOST__|$has_gpu_host|" \
+    -e "s|__IDROID_AUDIO__|$has_audio|" \
     -e "s|__IDROID_INSTALLER__|$has_installer|" app/AndroidManifest.xml > "$MANIFEST"
-echo "build-apk.sh: gpu=$has_gpu audio=$has_audio installer=$has_installer"
+echo "build-apk.sh: gpu=$has_gpu gpu-host=$has_gpu_host audio=$has_audio installer=$has_installer"
 "$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest "$MANIFEST" --java "$O/gen" \
   "$O/res.zip"
 javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
@@ -43,15 +49,20 @@ CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1
 # host, its library and the library's compile helper, programs named as libraries like
 # ikernel, without their debug information; and iOS's side, the Metal bundle, as assets
 # the app puts into the root (app/src/.../Gpu.java).
-if [ -f build/gpu/host/bin/gpu-host ] && [ -d build/gpu/bundle/reims-graphics.bundle ]; then
+if [ "$has_gpu_host" = true ]; then
   STRIP="$(dirname "$CC")/llvm-strip"
   "$STRIP" -o "$O/lib/arm64-v8a/libgpuhost.so" build/gpu/host/bin/gpu-host
   "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu.so" build/gpu/host/lib/libreims_vgpu.so
   "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu_compile.so" build/gpu/host/bin/reims-vgpu-compile
-  mkdir -p "$O/assets/gpu"
-  cp -R build/gpu/bundle/reims-graphics.bundle "$O/assets/gpu/"
-  (cd "$O" && zip -q -r base.apk lib/arm64-v8a/libgpuhost.so lib/arm64-v8a/libreims_vgpu.so \
-    lib/arm64-v8a/libreims_vgpu_compile.so assets/gpu)
+  (cd "$O" && zip -q base.apk lib/arm64-v8a/libgpuhost.so lib/arm64-v8a/libreims_vgpu.so \
+    lib/arm64-v8a/libreims_vgpu_compile.so)
+  if [ "$has_gpu" = true ]; then
+    mkdir -p "$O/assets/gpu"
+    cp -R build/gpu/bundle/reims-graphics.bundle "$O/assets/gpu/"
+    (cd "$O" && zip -q -r base.apk assets/gpu)
+  else
+    echo "build-apk.sh: the GPU's host is in the package; iOS's Metal bundle is not (Xcode builds it)"
+  fi
 else
   echo "build-apk.sh: no build/gpu: the app will draw on the CPU"
 fi

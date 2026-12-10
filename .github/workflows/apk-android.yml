@@ -16,6 +16,78 @@ permissions:
   contents: read
 
 jobs:
+  # Can the GPU path be built without a Mac? Three of its four parts, yes: the host library
+  # (rustup + the NDK), the host and the record tool (the NDK). Only iOS's Metal bundle needs
+  # Xcode (scripts/build-gpu.sh bundle). This job builds the three on Linux and says of each
+  # whether it did; the APK job takes them when they are here. Separate on purpose: this one
+  # involves rustup, a dated nightly and upstream crates, and a red run of it must not stop a
+  # firmware install from being possible.
+  gpu-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Android toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
+          test -x "$SDKMANAGER"
+          [[ -f "$SDK/platforms/android-36/android.jar" ]] || {
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "platforms;android-36"
+          }
+          NDK="${ANDROID_NDK_LATEST_HOME:-}"
+          if [[ ! -d "$NDK" ]]; then
+            NDK="$(find "$SDK/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -1 || true)"
+          fi
+          if [[ -z "$NDK" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "ndk;29.0.14206865"
+            NDK="$SDK/ndk/29.0.14206865"
+          fi
+          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+          test -d "$NDK"
+
+      # The working copy's rust-toolchain.toml names a dated nightly; rustup installs it on
+      # first use in the crate's directory. Its rustup targets have no Android one -- the
+      # build scripts add it (build-gpu.sh's rust_target).
+      - name: Rust
+        run: |
+          rustup toolchain install nightly --profile minimal >/dev/null 2>&1 || true
+          rustup --version
+          ls work 2>/dev/null || true
+
+      - name: Sources (reims-vgpu, metal2vulkan, with this tree's patches)
+        run: scripts/gpu-sources.sh
+
+      # lib: cargo, the nightly, the NDK's linker. host and record: the NDK alone.
+      - name: Build the library, the host and the record tool
+        run: |
+          set -o pipefail
+          scripts/build-gpu.sh lib host record 2>&1 | tee build/gpu-build.log
+          for f in dist/lib/libreims_vgpu.so dist/bin/reims-vgpu-compile host/bin/gpu-host host/bin/record-device; do
+            ls -l "build/gpu/$f"
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gpu-host-linux
+          path: |
+            build/gpu/host/bin/gpu-host
+            build/gpu/host/bin/reims-vgpu-compile
+            build/gpu/host/lib/libreims_vgpu.so
+            build/gpu/host/bin/record-device
+            build/gpu-build.log
+          if-no-files-found: warn
+
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

@@ -21,7 +21,16 @@ set -eu
 DIST=$GPU_OUT/dist
 T=aarch64-linux-android
 
+# The working copy's toolchain is a dated nightly whose rustup targets have no Android one
+# (gpu/README.md: `rustup target add aarch64-linux-android` is a step of its own).
+rust_target() {
+    local channel
+    channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$RVG/rust-toolchain.toml")
+    if [ -n "$channel" ]; then rustup target add --toolchain "$channel" $T; else rustup target add $T; fi
+}
+
 build_lib() {
+    rust_target
     (cd "$RVG" &&
         cargo rustc --release --target $T -p reims-vgpu-c --lib --crate-type cdylib \
             --no-default-features --features vulkan -- -C link-arg=-Wl,-soname,libreims_vgpu.so &&

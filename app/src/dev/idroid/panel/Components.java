@@ -17,9 +17,10 @@ import java.util.Locale;
 /**
  * What this APK carries, and what it is signed with — in the app, because it is what a user
  * needs to know before installing it: a build made on Linux has no iOS sound driver and no
- * IPA installer (both are compiled with Xcode), and a build without scripts/build-gpu.sh has
- * no GPU. The guide used to say none of this; the manifest now carries the flags
- * (scripts/build-apk.sh writes them from what the build produced) and this reads them.
+ * IPA installer (both are compiled with Xcode). The GPU path has two halves and they are not
+ * built alike: the host (gpu/host, an NDK build: any machine makes it) and iOS's Metal bundle
+ * (Xcode only). The manifest carries a flag for each (scripts/build-apk.sh writes them from
+ * what the build produced) and this reads them; the guide used to say none of this.
  *
  * <p>The signing certificate is here for the same reason: if two builds have different
  * certificates, Android refuses to update over the old app and the only way on is to
@@ -54,8 +55,16 @@ final class Components {
         out.add(new Part("ikernel", kernel, "the emulation itself"));
         boolean fwprep = new File(libs, "libfwprep.so").isFile();
         out.add(new Part("fwprep", fwprep, "the firmware cannot be prepared without it"));
+        boolean gpuHost = flag(c, "dev.idroid.has.gpu-host")
+                || new File(libs, "libgpuhost.so").isFile();
         boolean gpu = flag(c, "dev.idroid.has.gpu");
-        out.add(new Part("GPU", gpu, "drawn on the CPU: this build has no GPU host (scripts/build-gpu.sh)"));
+        out.add(new Part("GPU host", gpuHost,
+                "drawn on the CPU: the package has no gpu-host (scripts/build-gpu.sh lib host)"));
+        out.add(new Part("Metal bundle", gpu,
+                gpuHost
+                        ? "the host is here but iOS has no Metal driver to give it: the bundle is "
+                          + "compiled with Xcode (scripts/build-gpu.sh bundle)"
+                        : "no Metal driver for iOS (Xcode builds it)"));
         boolean audio = flag(c, "dev.idroid.has.audio");
         out.add(new Part("audio", audio, "no sound: the iOS driver needs Xcode (scripts/build-audio.sh)"));
         boolean installer = flag(c, "dev.idroid.has.installer");

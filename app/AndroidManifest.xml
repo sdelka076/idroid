@@ -30,7 +30,11 @@
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Panel">
 
+        <!-- gpu: the Metal bundle in assets/gpu, which iOS loads (Xcode builds it);
+             gpu-host: the host program in the package (an NDK build makes it on any machine).
+             The two go together, and the guide shows them apart. -->
         <meta-data android:name="dev.idroid.has.gpu" android:value="__IDROID_GPU__" />
+        <meta-data android:name="dev.idroid.has.gpu-host" android:value="__IDROID_GPU_HOST__" />
         <meta-data android:name="dev.idroid.has.audio" android:value="__IDROID_AUDIO__" />
         <meta-data android:name="dev.idroid.has.installer" android:value="__IDROID_INSTALLER__" />
 

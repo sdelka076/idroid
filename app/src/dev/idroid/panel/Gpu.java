@@ -43,7 +43,14 @@ final class Gpu {
     static List<String> start(Context c, File home) {
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, "libgpuhost.so");
-        if (!host.exists() || new File(home, "no-gpu").exists()) return Collections.emptyList();
+        if (!host.exists()) {
+            PanelView.console.note("no gpu-host in this build: iOS draws on the CPU");
+            return Collections.emptyList();
+        }
+        if (new File(home, "no-gpu").exists()) {
+            PanelView.console.note("files/no-gpu is here: iOS draws on the CPU");
+            return Collections.emptyList();
+        }
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
@@ -70,14 +77,18 @@ final class Gpu {
             for (int i = 0; i < 150 && p.isAlive(); i++) {
                 if (says(log, "listening on")) {
                     Log.i(TAG, "the GPU's host is up");
+                    PanelView.console.note("gpu-host is up: iOS draws on this GPU");
                     return options(c);
                 }
                 Thread.sleep(100);
             }
             p.destroy();
             Log.w(TAG, "the GPU's host did not start (files/gpu-host.log): drawing on the CPU");
+            PanelView.console.note("gpu-host did not start (files/gpu-host.log): drawing on the CPU");
+            noteWhy(log);
         } catch (IOException | InterruptedException e) {
             Log.w(TAG, "no GPU's host: drawing on the CPU", e);
+            PanelView.console.note("gpu-host did not start: " + e);
         }
         return Collections.emptyList();
     }
@@ -132,6 +143,28 @@ final class Gpu {
         if (d != null) for (Display.Mode m : d.getSupportedModes()) fastest = Math.max(fastest, m.getRefreshRate());
         if (Math.round(fastest) > 60) Collections.addAll(o, "--refresh", String.valueOf(Math.round(fastest)));
         return o;
+    }
+
+    /**
+     * The host's own last few lines into the console: the host says what it could not do (the
+     * library refusing the device, the display's relay, a missing library) and a user reading a
+     * screen has no files/gpu-host.log to open.
+     */
+    private static void noteWhy(File log) {
+        try (RandomAccessFile r = new RandomAccessFile(log, "r")) {
+            byte[] b = new byte[(int) Math.min(r.length(), 4096)];
+            long from = r.length() - b.length;
+            r.seek(from);
+            r.readFully(b);
+            // The last four lines, which is where a host that stops says why.
+            String[] lines = new String(b, "UTF-8").split("\n");
+            java.util.List<String> said = new java.util.ArrayList<>();
+            for (int i = lines.length - 1; i >= 0 && said.size() < 4; i--)
+                if (!lines[i].trim().isEmpty()) said.add(lines[i].trim());
+            for (int i = said.size() - 1; i >= 0; i--) PanelView.console.note("gpu-host: " + said.get(i));
+        } catch (IOException | SecurityException e) {
+            // No log to read: the console already says the host did not start.
+        }
     }
 
     /** The bundle's files out of the package into `to`, where they differ. */
