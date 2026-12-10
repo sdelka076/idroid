@@ -58,20 +58,37 @@ jobs:
       # The working copy's rust-toolchain.toml names a dated nightly; rustup installs it on
       # first use in the crate's directory. Its rustup targets have no Android one -- the
       # build scripts add it (build-gpu.sh's rust_target).
-      - name: Rust
+      # Build dependencies of a Rust workspace on Linux: libclang for bindgen (the Vulkan and
+      # Metal headers are bound at build time), cmake/ninja and a C compiler for the crates
+      # that build C (jemalloc among them).
+      - name: Rust and build dependencies
         run: |
-          rustup toolchain install nightly --profile minimal >/dev/null 2>&1 || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-dev cmake ninja-build \
+            pkg-config build-essential curl
           rustup --version
-          ls work 2>/dev/null || true
+          cargo --version
 
       - name: Sources (reims-vgpu, metal2vulkan, with this tree's patches)
         run: scripts/gpu-sources.sh
 
       # lib: cargo, the nightly, the NDK's linker. host and record: the NDK alone.
+      # Fails with the first error as the step's annotation: the step logs and the artifact
+      # are not reachable from every client (the Azure blob behind them is not), but the
+      # check run's annotation is.
       - name: Build the library, the host and the record tool
         run: |
-          set -o pipefail
-          scripts/build-gpu.sh lib host record 2>&1 | tee build/gpu-build.log
+          mkdir -p build
+          scripts/build-gpu.sh lib host record > build/gpu-build.log 2>&1
+          status=$?
+          tail -40 build/gpu-build.log
+          if [ $status -ne 0 ]; then
+            first=$(grep -m1 -E '^error(\[E[0-9]+\])?:' build/gpu-build.log || true)
+            [ -n "$first" ] || first=$(grep -m1 -i 'error' build/gpu-build.log || true)
+            [ -n "$first" ] || first="scripts/build-gpu.sh exited $status"
+            echo "::error title=GPU build (Linux) failed::$first"
+            exit $status
+          fi
           for f in dist/lib/libreims_vgpu.so dist/bin/reims-vgpu-compile host/bin/gpu-host host/bin/record-device; do
             ls -l "build/gpu/$f"
           done
