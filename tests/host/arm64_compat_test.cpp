@@ -73,6 +73,29 @@ int main() {
                    pacga != idroid::arm64_compat::pacga_fallback(1, 3, 3, 4),
                "PACGA fallback is stable and keyed");
 
+  // The data-processing forms, all sixteen: indices 0-7 with a modifier, 8-15 with Rn = 31
+  // (the Z forms). The Z half was missing, and this exact instruction stopped an install:
+  // "insn dac123f0 at /usr/lib/dyld+0xaaa8", a PACIZA x16 in dyld called from Swift's
+  // runtime inside newfs_apfs on a phone whose CPU has no pointer authentication.
+  ok &= expect(decode_pauth(0xDAC123F0u, &pauth) && pauth.kind == PAuthKind::kNoop,
+               "decode PACIZA x16, the instruction that crashed newfs_apfs");
+  {
+    const char* names[16] = {"PACIA", "PACIB", "PACDA", "PACDB", "AUTIA", "AUTIB", "AUTDA", "AUTDB",
+                             "PACIZA", "PACIZB", "PACDZA", "PACDZB", "AUTIZA", "AUTIZB", "AUTDZA", "AUTDZB"};
+    for (uint32_t index = 0; index < 16; ++index) {
+      // The index is bits 13:10, Rn is 9:5 (31 for the Z forms), Rd is 4:0. Bits 20:16 are
+      // part of the 0xDAC1 opcode here, which is why the real instruction below
+      // (dac123f0: index 8, Rn 31, Rd 16) is the shape Apple's tools emit.
+      const uint32_t rn = index < 8 ? 3u : 31u;
+      const uint32_t insn = 0xDAC10000u | (index << 10) | (rn << 5) | 16u;
+      char message[64];
+      std::snprintf(message, sizeof message, "decode %s", names[index]);
+      ok &= expect(decode_pauth(insn, &pauth) && pauth.kind == PAuthKind::kNoop, message);
+    }
+  }
+  // Nothing above index 15 is a data-processing PAC (0xDAC1_4000 is not one).
+  ok &= expect(!decode_pauth(0xDAC14000u, &pauth), "reject a non-PAC word in the 0xDAC1 space");
+
   // The HINT-space forms: with the address keys off they do nothing, and before this was
   // handled they were the SIGILL that stopped an install in newfs_apfs (whose crash report
   // names the PC but not the instruction's meaning).

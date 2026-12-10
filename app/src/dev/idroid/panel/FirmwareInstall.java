@@ -170,7 +170,14 @@ final class FirmwareInstall {
                 // The process's own words first: "newfs_apfs did not format disk0s1 (...)"
                 // and the crash report line after it say what to fix; the exit status says
                 // nothing. fwprep.log is the fallback for what stderr alone holds.
-                String own = String.join(" | ", said);
+                // The report's register dump is half the line count and says nothing about
+                // what to fix; the signal, the instruction and the image do.
+                java.util.List<String> keep = new java.util.ArrayList<>();
+                for (String line : said)
+                    if (!line.trim().startsWith("x0 ") && !line.trim().startsWith("x4 ")
+                            && !line.trim().startsWith("x8 ") && !line.trim().startsWith("x12"))
+                        keep.add(line);
+                String own = String.join(" | ", keep);
                 String why = own.isEmpty() ? tail(new File(home, "fwprep.log"), 4) : own;
                 if (why == null || why.isEmpty()) why = "fwprep exited with " + exit;
                 // A process that was killed says nothing itself: its status is the only clue,

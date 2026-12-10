@@ -41,11 +41,21 @@ struct PAuthInstruction {
 // middle of an install on a phone whose CPU has no pointer authentication of its own: the
 // report of such a crash names the PC and the registers but not which instruction it was.
 inline bool decode_pauth(uint32_t instruction, PAuthInstruction* decoded) {
+  // The sixteen data-processing forms: opcode 0xDAC1_0000 plus a 4-bit index in bits 13:10,
+  // with Rm in 20:16, Rn in 9:5 and Rd in 4:0.
+  //
+  //   index 0-7   PACIA PACIB PACDA PACDB AUTIA AUTIB AUTDA AUTDB   (with a modifier)
+  //   index 8-15  PACIZA PACIZB PACDZA PACDZB AUTIZA AUTIZB AUTDZA AUTDZB (Rn = 31: the
+  //               zero-modifier forms, which the linker and dyld use on data with no key)
+  //
+  // The Z forms were missing: an install died on "illegal instruction" at insn dac123f0
+  // (PACIZA x16) at /usr/lib/dyld+0xaaa8, called from Swift's runtime inside newfs_apfs.
+  // With the address keys off (thread_prepare) every one of these is a no-op.
   const uint32_t dataOp = instruction & 0xFFFFFC00u;
-  if (dataOp >= 0xDAC10000u && dataOp <= 0xDAC11C00u &&
+  if (dataOp >= 0xDAC10000u && dataOp <= 0xDAC13C00u &&
       ((dataOp - 0xDAC10000u) & 0x3FFu) == 0) {
     if (decoded) decoded->kind = PAuthKind::kNoop;
-    return true;  // PACIA/B, PACDA/B, AUTIA/B, AUTDA/B
+    return true;
   }
   if ((instruction & 0xFFFFFFE0u) == 0xDAC143E0u ||
       (instruction & 0xFFFFFFE0u) == 0xDAC147E0u) {
