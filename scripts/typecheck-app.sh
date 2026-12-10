@@ -65,6 +65,16 @@ with open(sys.argv[1], 'w') as w:
         w.write('  }\n')
     w.write('}\n')
 PY
-javac -encoding UTF-8 -nowarn -source 8 -target 8 -bootclasspath "$JAR" -cp "$JAR" \
-  -d "$OUT" $(find app/src -name '*.java') "$OUT/src/dev/idroid/panel/R.java"
+# The same javac invocation as scripts/build-apk.sh: the platform jar on the class path, and
+# java.lang and the rest from the JDK itself (--release 8). Putting android.jar on the boot
+# class path instead would hide the JDK's own classes -- a lambda would fail to compile,
+# because the stubs in android.jar have no LambdaMetafactory.
+if javac -help 2>&1 | grep -q -- '--release'; then
+    javac -encoding UTF-8 -nowarn --release 8 -Xlint:-options -cp "$JAR" \
+      -d "$OUT" $(find app/src -name '*.java') "$OUT/src/dev/idroid/panel/R.java"
+else
+    # javac before 9 (no --release): the boot class path is the only way to target 8.
+    javac -encoding UTF-8 -nowarn -source 8 -target 8 -bootclasspath "$JAR" -cp "$JAR" \
+      -d "$OUT" $(find app/src -name '*.java') "$OUT/src/dev/idroid/panel/R.java"
+fi
 echo "typecheck-app.sh: the app's Java compiles"
