@@ -28,7 +28,7 @@
     <string name="device_kernel_bad">%1$s: 5.13 or later is needed. A system update may bring one.</string>
     <string name="device_memory">Memory</string>
     <string name="device_memory_ok">%1$s</string>
-    <string name="device_memory_low">%1$s: 8 GB is recommended. iOS may be slow, or Android may stop it.</string>
+    <string name="device_memory_low">%1$s: 8 GB is recommended. iOS may be slow, or Android may stop it. Preparing the firmware needs memory too: close other apps first, and if it fails, files/install.log says whether memory was the reason.</string>
     <string name="device_storage">Free storage</string>
     <string name="device_storage_ok">%1$s free</string>
     <string name="device_storage_low">%1$s free: %2$s are needed. Free some space, then check again.</string>
@@ -100,6 +100,10 @@
     <string name="time_left">about %1$s left</string>
     <string name="notification_title_install">Preparing the iOS firmware</string>
     <string name="firmware_delete">Delete the download</string>
+    <string name="firmware_delete_title">Delete the downloaded firmware?</string>
+    <string name="firmware_delete_body">%1$s will be deleted. Downloading it again takes gigabytes of traffic and a long time. It is not needed to try Preparing again — only if you want the space back.</string>
+    <string name="firmware_delete_yes">Delete</string>
+    <string name="firmware_delete_keep">Keep</string>
 
     <string name="first_boot_title">The first start</string>
     <string name="first_boot_body">The first start of iOS builds its app registry and Home Screen. That takes <b>about a minute</b>. Later starts are faster.\n\n• Keep iDroid open and the screen on. Do not swipe it away from the recent apps: that stops iOS.\n• Better plugged in: it works the processor hard.\n• Android\'s back gesture from the left edge is iOS\'s back. The volume keys are the iPhone\'s.</string>

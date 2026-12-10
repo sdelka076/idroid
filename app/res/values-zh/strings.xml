@@ -26,7 +26,7 @@
     <string name="device_kernel_bad">%1$s：需要 5.13 或更新。系统更新也许能带来新内核。</string>
     <string name="device_memory">内存</string>
     <string name="device_memory_ok">%1$s</string>
-    <string name="device_memory_low">%1$s：建议 8 GB。iOS 可能较慢，或被 Android 结束。</string>
+    <string name="device_memory_low">%1$s：建议 8 GB。iOS 可能较慢，或被 Android 结束。准备固件也需要内存：请先关闭其他 App；如果失败，files/install.log 会说明是否是内存原因。</string>
     <string name="device_storage">可用存储</string>
     <string name="device_storage_ok">可用 %1$s</string>
     <string name="device_storage_low">可用 %1$s，需要 %2$s。请清理空间后重新检测。</string>
@@ -98,6 +98,10 @@
     <string name="time_left">剩余约 %1$s</string>
     <string name="notification_title_install">正在准备 iOS 固件</string>
     <string name="firmware_delete">删除下载</string>
+    <string name="firmware_delete_title">删除已下载的固件？</string>
+    <string name="firmware_delete_body">将删除 %1$s。重新下载会消耗大量流量并需要很长时间。再次尝试“开始准备”并不需要删除它——只有想收回空间时才需要。</string>
+    <string name="firmware_delete_yes">删除</string>
+    <string name="firmware_delete_keep">保留</string>
 
     <string name="first_boot_title">首次启动</string>
     <string name="first_boot_body">iOS 的首次启动会建立应用注册库和主屏幕，<b>大约需要一分钟</b>，以后启动会更快。\n\n• 保持 iDroid 在前台、屏幕常亮。不要从最近任务里划掉它：那会结束 iOS。\n• 最好接上充电器：处理器会满负荷工作。\n• 从左边缘滑动的 Android 返回手势就是 iOS 的返回；音量键就是 iPhone 的音量键。</string>

@@ -356,10 +356,9 @@ public final class SetupActivity extends Activity {
                     FirmwareInstall.status.phase = FirmwareInstall.Phase.RUNNING;
                     main.postDelayed(this::render, 100);
                 });
-                button(body, getString(R.string.firmware_delete), v -> {
-                    FirmwareDownload.delete(this);
-                    render();
-                });
+                // Eight gigabytes and hours of downloading: the button asks first, with the
+                // size and what is lost, and offers the way that keeps them (Preparing).
+                button(body, getString(R.string.firmware_delete), v -> confirmDelete());
             }
             return;
         }
@@ -392,6 +391,20 @@ public final class SetupActivity extends Activity {
                 main.postDelayed(this::render, 100);
             });
         }
+    }
+
+    /** Deleting the download: what goes, how much, and that it is not needed to try again. */
+    private void confirmDelete() {
+        long have = FirmwareDownload.have(this);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.firmware_delete_title)
+                .setMessage(getString(R.string.firmware_delete_body, Setup.bytes(have)))
+                .setNegativeButton(R.string.firmware_delete_keep, null)
+                .setPositiveButton(R.string.firmware_delete_yes, (d, w) -> {
+                    FirmwareDownload.delete(this);
+                    render();
+                })
+                .show();
     }
 
     private void updateProgress() {
