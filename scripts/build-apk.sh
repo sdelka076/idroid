@@ -13,9 +13,13 @@ rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
 "$BT/aapt2" compile --dir app/res -o "$O/res.zip"
 # What this build carries, said in the manifest so that the app can show it (Components.java):
 # no Xcode here means no sound driver and no IPA installer, and no build/gpu means no GPU.
-has_gpu=false; [ -f build/gpu/host/bin/gpu-host ] && [ -d build/gpu/bundle/reims-graphics.bundle ] && has_gpu=true
-has_audio=false; [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ] && has_audio=true
-has_installer=false; [ -f build/guest-installer/idroid-installd ] && has_installer=true
+# (if statements, not "test && assign": under set -e a false test in a && chain ends the script)
+has_gpu=false
+if [ -f build/gpu/host/bin/gpu-host ] && [ -d build/gpu/bundle/reims-graphics.bundle ]; then has_gpu=true; fi
+has_audio=false
+if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then has_audio=true; fi
+has_installer=false
+if [ -f build/guest-installer/idroid-installd ]; then has_installer=true; fi
 MANIFEST="$O/AndroidManifest.xml"
 sed -e "s|__IDROID_GPU__|$has_gpu|" -e "s|__IDROID_AUDIO__|$has_audio|" \
     -e "s|__IDROID_INSTALLER__|$has_installer|" app/AndroidManifest.xml > "$MANIFEST"
@@ -92,6 +96,7 @@ if [ ! -f "$KS" ]; then
   exit 1
 fi
 # idroid: the password of the repository's own keystore (not a secret: it is here).
-"$BT/apksigner" sign --ks "$KS" --ks-pass "pass:${IDROID_KEYSTORE_PASS:-idroid}" \
+"$BT/apksigner" sign --ks "$KS" --ks-type PKCS12 \
+  --ks-pass "pass:${IDROID_KEYSTORE_PASS:-idroid}" \
   --key-pass "pass:${IDROID_KEYSTORE_PASS:-idroid}" --out "$O/idroid.apk" "$O/aligned.apk"
 ls -l "$O/idroid.apk"
