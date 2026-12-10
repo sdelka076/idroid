@@ -79,7 +79,7 @@ final class FirmwareInstall {
         String libs = context.getApplicationInfo().nativeLibraryDir;
         String lastError = null;
         try {
-            ProcessBuilder b = new ProcessBuilder(libs + "/libfwprep.so", "install",
+            ProcessBuilder b = new ProcessBuilder(libs + "/libfwprep.so", "install", "-keep",
                     "-firmware", FirmwareDownload.dir(context).getPath(),
                     "-root", staging.getPath(),
                     "-ikernel", libs + "/libikernel.so")
@@ -100,8 +100,9 @@ final class FirmwareInstall {
                     } else if (w[0].equals("progress") && w.length > 2 && status.step >= 0) {
                         long a = Long.parseLong(w[1]), t = Long.parseLong(w[2].split(" ")[0]);
                         long weight = WEIGHTS[status.step];
-                        // Unpacking reports bytes written (and files); the others "n of t".
-                        long part = status.step <= 1 ? Math.min(a, weight) : (t > 0 ? weight * a / t : 0);
+                        // Unpacking reports "files bytes"; cache/registry/data report "done total".
+                        // Use bytes, not file count, for unpacking progress and the ETA rate.
+                        long part = status.step <= 1 ? Math.min(t, weight) : (t > 0 ? weight * a / t : 0);
                         status.done = base + part;
                     } else if (w[0].equals("error")) {
                         lastError = line.substring(6);
@@ -123,6 +124,10 @@ final class FirmwareInstall {
             if (exit != 0 || !finished) throw new IOException(lastError != null ? lastError : "fwprep exited with " + exit);
             if (root.exists() && !deleteTree(root)) throw new IOException("cannot remove the old " + root);
             if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
+            // Keep the downloaded inputs until the entire root is committed. If a later
+            // cache/registry/data step fails, the next attempt can reuse them instead of
+            // fetching several gigabytes again.
+            FirmwareDownload.delete(context);
             status.done = TOTAL;
             status.phase = Phase.DONE;
             Log.i(TAG, "firmware installed");

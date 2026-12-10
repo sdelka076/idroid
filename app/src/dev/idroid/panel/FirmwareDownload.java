@@ -95,6 +95,7 @@ final class FirmwareDownload {
         for (String m : MEMBERS) {
             file(c, m).delete();
             part(c, m).delete();
+            new File(file(c, m).getPath() + ".key").delete();
         }
         status.phase = Phase.IDLE;
         status.done = 0;

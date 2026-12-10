@@ -27,8 +27,10 @@ type image struct {
 	size   int64
 }
 
-// workers is how many files are unpacked at once: one a processor.
-var workers = runtime.NumCPU()
+// workers is how many files are unpacked at once. Keep a cap on phones: each worker owns
+// an APFS reader and buffers, and Android may have little memory available even on an
+// eight-core SoC. A few workers retain parallel I/O without making memory spikes worse.
+var workers = min(runtime.NumCPU(), 4)
 
 func openImage(path string) (*image, error) {
 	f, err := os.Open(path)

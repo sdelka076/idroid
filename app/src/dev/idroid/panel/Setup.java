@@ -28,12 +28,11 @@ final class Setup {
     private static final String DONE = "done", PHANTOM_ADB = "phantom-adb";
 
     /**
-     * Free storage for the install's peak working set. The downloaded System image is
-     * deleted as soon as it has been unpacked, before the OS cryptex is expanded, so the
-     * compressed archives and expanded root do not all need to coexist. Decimal GB, as
-     * Android's storage settings count; leave headroom for filesystem/app overhead.
+     * Free storage for downloading and completing the install with its input images retained
+     * until the finished root is committed. Decimal GB, as Android's storage settings count;
+     * leave headroom for filesystem/app overhead.
      */
-    static final long STORAGE_NEEDED = 25_000_000_000L;
+    static final long STORAGE_NEEDED = 36_000_000_000L;
     /** Less memory than an 8 GB device reports (part of it is the kernel's and the GPU's). */
     static final long MEMORY_RECOMMENDED = 7L << 30;
     /** The processor features ikernel cannot currently emulate. */
