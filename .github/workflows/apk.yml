@@ -9,7 +9,7 @@ name: APK
 
 on:
   push:
-    branches: [main, 'arena/9f1a8463-idroid']
+    branches: [main]
     tags: ['v*']
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml']
   pull_request:

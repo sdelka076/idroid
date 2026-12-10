@@ -1,0 +1,71 @@
+# Android-only validation build: no Xcode/macOS runner. The APK includes ikernel and
+# the firmware installer, but omits iOS SDK-built audio and IPA-install components.
+name: APK (Android-only)
+
+on:
+  push:
+    branches: ['arena/9f1a8463-idroid']
+    paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: apk-android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Android toolchains
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+
+      - name: Host tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: fwprep tests
+        run: cd tools/fwprep && go test ./...
+
+      - name: ARM64 fallback tests
+        run: |
+          mkdir -p build
+          c++ -std=c++20 -Wall -Wextra -Werror -Ikernel tests/host/arm64_compat_test.cpp -o build/arm64-compat-test
+          build/arm64-compat-test
+
+      - name: ikernel
+        run: scripts/build.sh
+
+      - name: APK
+        run: |
+          scripts/build-apk.sh | tee build/apk-android.log
+          ! grep -q 'no Go: the app cannot prepare a downloaded firmware' build/apk-android.log
+          unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libikernel.so'
+          unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libfwprep.so'
+          NAME=iDroid-android-$(git rev-parse --short HEAD)
+          mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
+          (cd out && sha256sum "$NAME.apk" | tee "$NAME.apk.sha256")
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
