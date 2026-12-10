@@ -98,6 +98,15 @@
     <string name="time_left">剩余约 %1$s</string>
     <string name="notification_title_install">正在准备 iOS 固件</string>
     <string name="firmware_delete">删除下载</string>
+    <string name="device_part_here">已包含在此构建中</string>
+    <string name="device_signature">签名证书</string>
+    <string name="device_signature_value">证书 %1$s…（每个构建都相同：新的 APK 可以直接覆盖安装，数据保留）</string>
+    <string name="console_title">屏幕日志</string>
+    <string name="console_show">在画面上显示日志</string>
+    <string name="console_hide">隐藏日志</string>
+    <string name="console_restart">重启 iOS</string>
+    <string name="console_copy">复制日志</string>
+    <string name="console_copied">日志已复制</string>
     <string name="firmware_delete_title">删除已下载的固件？</string>
     <string name="firmware_delete_body">将删除 %1$s。重新下载会消耗大量流量并需要很长时间。再次尝试“开始准备”并不需要删除它——只有想收回空间时才需要。</string>
     <string name="firmware_delete_yes">删除</string>

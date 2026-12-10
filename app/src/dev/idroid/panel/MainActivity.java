@@ -45,6 +45,68 @@ public final class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (android.os.Build.VERSION.SDK_INT >= 33) takeBack();
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
+        // The screen's log: what ikernel and the boot say, where a phone user can read it.
+        // A long press asks whether to show it and whether to keep it over iOS's picture.
+        panel.setOnLongClickListener(v -> {
+            askAboutConsole();
+            return true;
+        });
+        startWatchingTheLog();
+    }
+
+    /** What is over the panel when the picture is not there, and on request (PanelView). */
+    private void startWatchingTheLog() {
+        PanelView.console.reset(fwprepLogPath());
+        PanelView.console.note("Android " + android.os.Build.VERSION.RELEASE + " · " + android.os.Build.MANUFACTURER
+                + " " + android.os.Build.MODEL);
+        for (Components.Part part : Components.parts(this))
+            if (!part.present) PanelView.console.note("this build has no " + part.name + ": " + part.detail);
+        Components.Signature sig = Components.signature(this);
+        if (sig != null) PanelView.console.note("signed " + sig.sha256.substring(0, 16).toLowerCase(java.util.Locale.ROOT));
+        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        h.post(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing()) return;
+                if (PanelView.console.poll()) panel.invalidate();
+                h.postDelayed(this, 1000);
+            }
+        });
+    }
+
+    /**
+     * A long press: the two things a user asks of a stuck screen — "what is it doing" and
+     * "get out of the way". Text, not icons: both are on the panel itself (R.string).
+     */
+    private void askAboutConsole() {
+        boolean showing = panel.consoleWanted();
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(getString(R.string.console_title))
+                .setItems(new CharSequence[] {
+                        getString(showing ? R.string.console_hide : R.string.console_show),
+                        getString(R.string.console_restart),
+                        getString(R.string.console_copy),
+                }, (d, which) -> {
+                    if (which == 0) {
+                        if (showing) panel.hideConsole(); else panel.showConsole(true);
+                    } else if (which == 1) {
+                        Kernel.shutdown();  // the next onStart boots it again from the root
+                        finish();
+                        startActivity(getIntent());
+                    } else {
+                        android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+                        StringBuilder all = new StringBuilder();
+                        for (String line : PanelView.console.lines()) all.append(line).append('\n');
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("iDroid log", all));
+                        android.widget.Toast.makeText(this, R.string.console_copied, android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .show();
+    }
+
+    /** ikernel's log (Kernel.boot writes it), which is what the console shows. */
+    private String fwprepLogPath() {
+        return new java.io.File(Kernel.home(this), "ikernel.log").getPath();
     }
 
     @Override

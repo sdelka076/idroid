@@ -72,6 +72,10 @@ jobs:
           javac -encoding UTF-8 -d build/install-test \
             app/src/dev/idroid/panel/InstallProgress.java tests/host/InstallProgressTest.java
           java -cp build/install-test dev.idroid.panel.InstallProgressTest
+          # The screen's log: what a stuck boot shows, and that it stays bounded.
+          javac -encoding UTF-8 -d build/install-test \
+            app/src/dev/idroid/panel/ConsoleLog.java tests/host/ConsoleLogTest.java
+          java -cp build/install-test dev.idroid.panel.ConsoleLogTest
 
       - name: ARM64 fallback tests
         run: |
@@ -88,6 +92,12 @@ jobs:
           ! grep -q 'no Go: the app cannot prepare a downloaded firmware' build/apk-android.log
           unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libikernel.so'
           unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libfwprep.so'
+          # The signature must be the repository's one key, always: a different key makes
+          # Android refuse the update and demand the app be uninstalled, which takes the
+          # downloaded firmware and the installed root with it.
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$BT/apksigner" verify --print-certs build/apk/idroid.apk | tee build/apk/certs.txt
+          grep -qi 'a265a7b1b785ef32aeb93b2f49723db19cf43682908bbc0be2ff4a7b743fb6c3' build/apk/certs.txt
           NAME=iDroid-android-$(git rev-parse --short HEAD)
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
           (cd out && sha256sum "$NAME.apk" | tee "$NAME.apk.sha256")

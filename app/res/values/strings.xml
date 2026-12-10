@@ -100,6 +100,15 @@
     <string name="time_left">about %1$s left</string>
     <string name="notification_title_install">Preparing the iOS firmware</string>
     <string name="firmware_delete">Delete the download</string>
+    <string name="device_part_here">in this build</string>
+    <string name="device_signature">Signed with</string>
+    <string name="device_signature_value">certificate %1$s… (the same in every build: a new APK installs over the old one, and its data stays)</string>
+    <string name="console_title">The screen log</string>
+    <string name="console_show">Show the log over the picture</string>
+    <string name="console_hide">Hide the log</string>
+    <string name="console_restart">Restart iOS</string>
+    <string name="console_copy">Copy the log</string>
+    <string name="console_copied">The log is copied</string>
     <string name="firmware_delete_title">Delete the downloaded firmware?</string>
     <string name="firmware_delete_body">%1$s will be deleted. Downloading it again takes gigabytes of traffic and a long time. It is not needed to try Preparing again — only if you want the space back.</string>
     <string name="firmware_delete_yes">Delete</string>

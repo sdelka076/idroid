@@ -70,6 +70,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private volatile String status = "", statusDetail = "";  // none for an ordinary boot
     private PanelLink link;
 
+    // The console: the tail of what is running, over the panel while the picture is not there
+    // and on request. It is the answer to "it is stuck on the start screen and says nothing":
+    // the log was only ever a file nobody on a phone can read.
+    static final ConsoleLog console = new ConsoleLog();
+    private volatile boolean consoleOn;
+    private volatile boolean consoleSticky;  // asked for: it stays after iOS's picture comes
+
     private final BootAnimation animation = new BootAnimation();
     private long downSince = SystemClock.uptimeMillis();  // guarded by lock; when iOS was last seen missing
     private long splashStart;          // guarded by lock; when the animation began, 0 while it is not shown
@@ -174,6 +181,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 if (frame != null && panelOn && shown > 0) c.drawBitmap(frame, null, screen, bitmapPaint);
                 if (splashStart != 0) drawSplash(c, splashTime(now), frame != null ? 1 - shown : 1);
                 c.restore();
+                if (consoleShown(now)) drawConsole(c, now);
             } finally {
                 getHolder().unlockCanvasAndPost(c);
             }
@@ -260,6 +268,56 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         c.restoreToCount(saved);
     }
+
+    /**
+     * The console is over the panel whenever there is no iOS picture (a boot that has not
+     * started drawing yet is exactly when it is needed), and on request after it has: a
+     * double tap, or "Show the log" on a long press.
+     */
+    boolean consoleWanted() {
+        return consoleSticky;
+    }
+
+    void showConsole(boolean sticky) {
+        consoleSticky = sticky;
+        consoleOn = true;
+        draw();
+    }
+
+    void hideConsole() {
+        consoleSticky = false;
+        consoleOn = false;
+        draw();
+    }
+
+    private boolean consoleShown(long now) {
+        synchronized (lock) {
+            return consoleOn || consoleSticky || shown(now) < 1;
+        }
+    }
+
+    /** The last lines, on a dark panel: the newest at the bottom, the oldest cut off at the top. */
+    private void drawConsole(Canvas c, long now) {
+        java.util.List<String> lines = console.lines();
+        float pad = getWidth() * 0.03f;
+        float size = Math.max(9f, getWidth() * 0.026f);
+        textPaint.setTextSize(size);
+        textPaint.setTextAlign(Paint.Align.LEFT);
+        textPaint.setColor(0xFF9BE49B);
+        c.drawRect(0, 0, getWidth(), getHeight(), consoleBack);
+        int fits = Math.max(1, (int) ((getHeight() - pad * 2) / (size * 1.35f)));
+        int from = Math.max(0, lines.size() - fits);
+        float y = pad + size;
+        for (int i = from; i < lines.size(); i++, y += size * 1.35f)
+            c.drawText(lines.get(i), pad, y, textPaint);
+        // Nothing yet is itself information: the panel is up before the system says anything.
+        if (lines.isEmpty()) c.drawText("waiting for output…", pad, pad + size, textPaint);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+    }
+
+    private final Paint consoleBack = new Paint() {{
+        setColor(0xF0000000);
+    }};
 
     // ---- the link (its reader thread) ----
 

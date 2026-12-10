@@ -11,7 +11,16 @@ JAR="$SDK/platforms/android-36/android.jar"
 O=build/apk
 rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
 "$BT/aapt2" compile --dir app/res -o "$O/res.zip"
-"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
+# What this build carries, said in the manifest so that the app can show it (Components.java):
+# no Xcode here means no sound driver and no IPA installer, and no build/gpu means no GPU.
+has_gpu=false; [ -f build/gpu/host/bin/gpu-host ] && [ -d build/gpu/bundle/reims-graphics.bundle ] && has_gpu=true
+has_audio=false; [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ] && has_audio=true
+has_installer=false; [ -f build/guest-installer/idroid-installd ] && has_installer=true
+MANIFEST="$O/AndroidManifest.xml"
+sed -e "s|__IDROID_GPU__|$has_gpu|" -e "s|__IDROID_AUDIO__|$has_audio|" \
+    -e "s|__IDROID_INSTALLER__|$has_installer|" app/AndroidManifest.xml > "$MANIFEST"
+echo "build-apk.sh: gpu=$has_gpu audio=$has_audio installer=$has_installer"
+"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest "$MANIFEST" --java "$O/gen" \
   "$O/res.zip"
 javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
 "$BT/d8" --lib "$JAR" --min-api 26 --output "$O/dex" $(find "$O/classes" -name '*.class')
@@ -70,9 +79,19 @@ else
   echo "build-apk.sh: no build/guest-installer: IPA files cannot be installed"
 fi
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
-# One signing key for every build, so a new build installs over the last one.
-KS=build/debug.keystore
-[ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
-  -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$O/idroid.apk" "$O/aligned.apk"
+# One signing key for every build, in the repository (signing/idroid-release.p12), so that a
+# new build always installs over the last one. A keystore made here on the spot (the old
+# build/debug.keystore) was different on every machine and every run without it, and the
+# difference is what makes Android refuse an update and ask for the app to be uninstalled
+# first: that takes the app's data, the downloaded firmware and the installed root with it.
+KS="${IDROID_KEYSTORE:-signing/idroid-release.p12}"
+if [ ! -f "$KS" ]; then
+  echo "build-apk.sh: no $KS." >&2
+  echo "  Every build must be signed with the same key, or Android refuses to update the app." >&2
+  echo "  Restore signing/idroid-release.p12, or set IDROID_KEYSTORE to it." >&2
+  exit 1
+fi
+# idroid: the password of the repository's own keystore (not a secret: it is here).
+"$BT/apksigner" sign --ks "$KS" --ks-pass "pass:${IDROID_KEYSTORE_PASS:-idroid}" \
+  --key-pass "pass:${IDROID_KEYSTORE_PASS:-idroid}" --out "$O/idroid.apk" "$O/aligned.apk"
 ls -l "$O/idroid.apk"

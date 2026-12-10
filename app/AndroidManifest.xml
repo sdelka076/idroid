@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The parts this APK carries, which the app shows (Components.java) instead of leaving the
+     user to guess why a page in the guide has no GPU or a driver is missing:
+         ikernel   the emulation (always: the APK is not built without it)
+         fwprep    the firmware's preparation (Linux workflow; no Xcode needed)
+         gpu       the GPU's host and its Metal bundle (scripts/build-gpu.sh)
+         audio     iOS's sound driver (scripts/build-audio.sh: needs Xcode)
+         installer the IPA installer's daemon (scripts/build-installer.sh: needs Xcode) -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.idroid.panel"
     android:versionCode="1"
@@ -22,6 +29,11 @@
         android:extractNativeLibs="true"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Panel">
+
+        <meta-data android:name="dev.idroid.has.gpu" android:value="__IDROID_GPU__" />
+        <meta-data android:name="dev.idroid.has.audio" android:value="__IDROID_AUDIO__" />
+        <meta-data android:name="dev.idroid.has.installer" android:value="__IDROID_INSTALLER__" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -1,0 +1,85 @@
+package dev.idroid.panel;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+/**
+ * The screen's log, on a computer: it reads what ikernel appends, waits for whole lines, and
+ * keeps a bounded tail. Run by .github/workflows/apk-android.yml (no Android, so nothing of
+ * this depends on a phone to be known to work):
+ *
+ *   javac -d build/install-test app/src/dev/idroid/panel/ConsoleLog.java tests/host/ConsoleLogTest.java
+ *   java -cp build/install-test dev.idroid.panel.ConsoleLogTest
+ */
+public final class ConsoleLogTest {
+    private static int checks, failures;
+
+    public static void main(String[] args) throws Exception {
+        File file = File.createTempFile("ikernel", ".log");
+        file.deleteOnExit();
+        ConsoleLog log = new ConsoleLog();
+        log.reset(file.getPath());
+
+        check("reset: a note of its own", log.lines().size() == 1, log.lines().toString());
+        check("nothing yet: no change", !log.poll(), "polled");
+
+        append(file, "ikernel: booting\nikernel: launchd up\n");
+        check("appended: read", log.poll(), "not read");
+        check("appended: both lines", log.lines().size() == 3, log.lines().toString());
+        check("appended: content", log.lines().get(2).equals("ikernel: launchd up"), log.lines().get(2));
+
+        // Half a line is not a line: it waits, so a report is never shown cut in two.
+        append(file, "ikernel: half a li");
+        check("partial: not read as a line", !log.poll(), "read a partial line");
+        check("partial: nothing added", log.lines().size() == 3, log.lines().toString());
+        append(file, "ne\n");
+        check("partial: completed", log.poll(), "not read");
+        check("partial: joined", log.lines().get(3).equals("ikernel: half a line"), log.lines().get(3));
+
+        // A crash report's lines are long: kept, not dropped.
+        StringBuilder longLine = new StringBuilder();
+        for (int i = 0; i < 60; i++) longLine.append("x");
+        append(file, "  insn dac123f0 at /usr/lib/dyld+0xaaa8 " + longLine + "\n");
+        log.poll();
+        check("long line kept", log.lines().get(log.lines().size() - 1).contains("dac123f0"), "lost");
+
+        // Bounded: a boot that goes wrong for hours must not grow the screen's memory.
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i < ConsoleLog.CAPACITY + 100; i++) many.append("line ").append(i).append('\n');
+        append(file, many.toString());
+        log.poll();
+        List<String> lines = log.lines();
+        check("ring: bounded", lines.size() <= ConsoleLog.CAPACITY, lines.size() + " lines");
+        check("ring: keeps the newest", lines.get(lines.size() - 1).equals("line " + (ConsoleLog.CAPACITY + 99)),
+                lines.get(lines.size() - 1));
+
+        // A new boot replaces the file: read from the start again, not from an old offset.
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(file, false), StandardCharsets.UTF_8)) {
+            w.write("fresh\n");
+        }
+        check("replaced: read again", log.poll(), "not read");
+        check("replaced: content", log.lines().get(log.lines().size() - 1).equals("fresh"),
+                log.lines().get(log.lines().size() - 1));
+
+        System.out.println(checks + " checks, " + failures + " failures");
+        if (failures > 0) System.exit(1);
+    }
+
+    private static void append(File f, String text) throws Exception {
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(f, true), StandardCharsets.UTF_8)) {
+            w.write(text);
+        }
+    }
+
+    private static void check(String what, boolean ok, String detail) {
+        checks++;
+        if (!ok) {
+            failures++;
+            System.out.println("FAIL " + what + " (" + detail + ")");
+        }
+    }
+}

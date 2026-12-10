@@ -187,6 +187,17 @@ public final class SetupActivity extends Activity {
         item(R.string.device_kernel, getString(kernel ? R.string.device_kernel_ok : R.string.device_kernel_bad, shortRelease),
                 kernel ? GREEN : RED);
 
+        // What this APK carries: a Linux build has no sound driver and no IPA installer, and
+        // a build without scripts/build-gpu.sh has no GPU. Saying so here is better than a
+        // guide that implies they are there.
+        for (Components.Part part : Components.parts(this))
+            item(part.name, part.present ? getString(R.string.device_part_here) : part.detail,
+                    part.present ? GREEN : AMBER);
+        Components.Signature signature = Components.signature(this);
+        if (signature != null)
+            item(R.string.device_signature, getString(R.string.device_signature_value,
+                    signature.sha256.substring(0, 16).toLowerCase(Locale.ROOT)), GREY);
+
         long mem = Setup.totalMemory(this);
         double gib = mem / (double) (1L << 30);
         int sold = 32;  // as sold: the size the device's memory is sold as, above what the system reports
