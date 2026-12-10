@@ -56,6 +56,32 @@ Besides what the top-level README lists:
 The build needs no firmware: the private IOGPU framework the bundle links against is
 `gpu/bundle/compat/IOGPU.framework/IOGPU.tbd`, a stub naming the one class it takes.
 
+### What needs Xcode, and what does not
+
+Three of the four parts are an Android NDK build and Rust, and a Linux machine makes them
+(all three, in six minutes, on `ubuntu-24.04` — the `gpu-host` job of
+`.github/workflows/apk-android.yml`, which needs nothing but the NDK, rustup and the
+build's own dependencies: `clang`, `libclang-dev` (bindgen), `cmake`, `ninja-build`):
+
+| Part | Built by | Needs |
+| --- | --- | --- |
+| the library (`build/gpu/dist`) | `cargo rustc` for `aarch64-linux-android` | rustup, the NDK |
+| `gpu-host` | the NDK's `clang++` | the library |
+| `record-device` | the NDK's `clang` | the library |
+| **the Metal bundle** | `xcrun clang++` for `arm64e` | **Xcode, the iOS SDK** |
+
+So an APK can carry the host without the bundle: `scripts/build-apk.sh` takes what is in
+`build/gpu`, names the two halves in the manifest (`dev.idroid.has.gpu-host`,
+`dev.idroid.has.gpu`) and the guide lists them apart. Such an APK starts no host — a host no
+driver reaches would be a process on the battery for nothing — and says so on the screen's
+log ("the package has gpu-host but no iOS Metal bundle"). The device page's Graphics line
+says the same in its own words (`gpu_no_bundle`).
+
+The bundle is what makes iOS draw on the GPU at all, so the path is not complete without a
+Mac (or a runner with Xcode) for that one file. `rustup target add aarch64-linux-android`
+for the working copy's toolchain is a step of `scripts/build-gpu.sh` now, not of the reader's
+memory.
+
 ## In the app
 
 `scripts/build-apk.sh` puts what `scripts/build-gpu.sh` built into the package: the host,

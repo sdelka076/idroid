@@ -100,7 +100,8 @@ final class Gpu {
         return Collections.emptyList();
     }
 
-    enum Probe { YES, NO_HOST, REFUSED }
+    /** NO_HOST: no host in the package. NO_BUNDLE: a host, but no Metal driver for iOS. */
+    enum Probe { YES, NO_HOST, NO_BUNDLE, REFUSED }
 
     /**
      * Can this device's GPU draw for iOS? The host is started as a boot starts it (without
@@ -109,7 +110,8 @@ final class Gpu {
      */
     static Probe probe(Context c) {
         File host = new File(c.getApplicationInfo().nativeLibraryDir, "libgpuhost.so");
-        if (!host.exists() || !hasBundle(c)) return Probe.NO_HOST;
+        if (!host.exists()) return Probe.NO_HOST;
+        if (!hasBundle(c)) return Probe.NO_BUNDLE;
         File dir = new File(Kernel.home(c), "gpu"), log = new File(Kernel.home(c), "gpu-probe.log");
         new File(dir, "tmp").mkdirs();
         log.delete();

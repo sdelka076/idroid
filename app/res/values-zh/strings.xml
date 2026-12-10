@@ -37,7 +37,8 @@
     <string name="gpu_body">iOS 尽量用这台设备的 GPU 绘制。没有 GPU 时 iOS 用处理器绘制：能用，但很慢。</string>
     <string name="gpu_checking">正在检测 GPU…</string>
     <string name="gpu_ok">GPU 可以为 iOS 绘制。</string>
-    <string name="gpu_no_host">这个版本的 App 不带 GPU 支持：iOS 将用处理器绘制。</string>
+    <string name="gpu_no_host">这个版本的 App 不带 GPU 主机：iOS 将用处理器绘制。</string>
+    <string name="gpu_no_bundle">这个版本带着 GPU 主机，但没有 iOS 的 Metal 驱动（它要用 Xcode 编译）：iOS 将用处理器绘制。</string>
     <string name="gpu_refused">GPU 无法为 iOS 绘制：iOS 将用处理器绘制（较慢）。</string>
 
     <string name="background_title">后台运行</string>
