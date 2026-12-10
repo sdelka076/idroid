@@ -493,20 +493,20 @@ bool probe_hit(ucontext_t* uc) {
 // newfs_apfs is otherwise a bare PC: an instruction word, an image name and an offset turn
 // it into "this one instruction, in this library, at this offset".
 bool image_at(uint64_t pc, char* name, size_t cap, uint64_t* off) {
-  if (!g_cache.base || !g_cache.size) return false;
+  if (!loader::g_cache.base || !loader::g_cache.size) return false;
   uint32_t images[2];
-  memcpy(images, reinterpret_cast<const void*>(g_cache.base + 0x1c0), sizeof images);
+  memcpy(images, reinterpret_cast<const void*>(loader::g_cache.base + 0x1c0), sizeof images);
   if (images[1] == 0 || images[1] > 20000) return false;
   struct Info { uint64_t address, mod_time, inode; uint32_t path_offset, pad; };
   for (uint32_t idx = 0; idx < images[1]; ++idx) {
     Info info{};
-    memcpy(&info, reinterpret_cast<const void*>(g_cache.base + images[0] + idx * sizeof info), sizeof info);
-    const char* path = reinterpret_cast<const char*>(g_cache.base + info.path_offset);
+    memcpy(&info, reinterpret_cast<const void*>(loader::g_cache.base + images[0] + idx * sizeof info), sizeof info);
+    const char* path = reinterpret_cast<const char*>(loader::g_cache.base + info.path_offset);
     // The table is in address order: an image covers from its address to the next one's.
-    uint64_t end = g_cache.base + g_cache.size;
+    uint64_t end = loader::g_cache.base + loader::g_cache.size;
     if (idx + 1 < images[1]) {
       Info next{};
-      memcpy(&next, reinterpret_cast<const void*>(g_cache.base + images[0] + (idx + 1) * sizeof info), sizeof next);
+      memcpy(&next, reinterpret_cast<const void*>(loader::g_cache.base + images[0] + (idx + 1) * sizeof info), sizeof next);
       end = next.address;
     }
     if (pc >= info.address && pc < end) {
