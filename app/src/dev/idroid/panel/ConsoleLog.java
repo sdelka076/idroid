@@ -128,6 +128,7 @@ final class ConsoleLog {
          */
         static synchronized java.io.File startAt(java.io.File to, String why) {
             stop();
+            startedNanos = System.nanoTime();
             file = to;
             try {
                 writer = new java.io.OutputStreamWriter(new java.io.FileOutputStream(file, false), "UTF-8");
@@ -141,6 +142,13 @@ final class ConsoleLog {
         }
 
         /** Stops at a bound: a boot that runs for days must not fill the phone. */
+        // Seconds since the boot started. The file had a wall clock and no elapsed time, and a
+        // reader could not tell a boot that took three minutes from one that took three hours.
+        // Seconds since the log started: a reader could not tell a boot of three minutes from
+        // one of three hours (there was one of two hours, whose file held three minutes).
+        // java.lang only, like the rest of this class: the host's test compiles it without Android.
+        private static long startedNanos;
+
         private static final java.text.SimpleDateFormat CLOCK =
                 new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT);
 
@@ -153,6 +161,8 @@ final class ConsoleLog {
                     writer = null;
                     return;
                 }
+                writer.write(String.format(java.util.Locale.ROOT, "%6.1fs ",
+                        (System.nanoTime() - startedNanos) / 1e9));
                 writer.write(CLOCK.format(new java.util.Date()));
                 writer.write(' ');
                 writer.write(line);

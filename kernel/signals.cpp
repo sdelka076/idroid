@@ -785,6 +785,10 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     }
     case SIGILL:
       if (emulate_jscvt(uc) || emulate_pauth(uc) || emulate_sysreg(uc)) return;
+      // A fork()ed child runs the parent's stack: a crash in it used to be reported under the
+      // parent's name (`g_exe_path`), so 41 of one boot's crashes read as one process and hid
+      // which programs actually stopped. Every report names the process that crashed.
+      proc::path_of(proc::self_pid(), g_exe_path, sizeof g_exe_path);
       if (g_dump_wanted) kevent::dump_recent();
       // A signal the process raised itself (abort(), an uncaught C++ exception, a failing
       // assertion) has si_code <= 0, and it stops inside the C library's raise(): the

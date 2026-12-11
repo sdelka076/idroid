@@ -79,7 +79,10 @@ int main(int argc, char** argv) {
   const char* gpu_host = nullptr;
   const char* scratch = nullptr;
   int first_pid = -1;
-  const char* envs[64];
+  // Not 64: the GPU path gives ikernel four --guest-env options of its own (Gpu.java), and a
+  // file of user arguments (ikernel.args) may give more. Past the array, `-e` was silently
+  // dropped -- an environment the guest asked for and did not get.
+  const char* envs[256];
   int nenv = 0;
   envs[nenv++] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
   envs[nenv++] = "HOME=/var/root";
@@ -88,7 +91,7 @@ int main(int argc, char** argv) {
   for (; i < argc && argv[i][0] == '-'; ++i) {
     if (!strcmp(argv[i], "--root") && i + 1 < argc) root = argv[++i];
     else if (!strcmp(argv[i], "--log") && i + 1 < argc) g_log_mask |= parse_log(argv[++i]);
-    else if (!strcmp(argv[i], "-e") && i + 1 < argc && nenv < 62) envs[nenv++] = argv[++i];
+    else if (!strcmp(argv[i], "-e") && i + 1 < argc && nenv < 255) envs[nenv++] = argv[++i];
     else if (!strcmp(argv[i], "--guest-env") && i + 1 < argc && proc::g_nguest_env < 16)
       proc::g_guest_env[proc::g_nguest_env++] = argv[++i];
     else if (!strcmp(argv[i], "--dump-kevents")) idroid::signals_set_dump_kevents();

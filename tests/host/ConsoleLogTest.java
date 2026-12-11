@@ -75,8 +75,10 @@ public final class ConsoleLogTest {
         String text = new String(java.nio.file.Files.readAllBytes(pub.toPath()), StandardCharsets.UTF_8);
         check("file: made", text.startsWith("# iDroid log: test"), text.lines().findFirst().orElse(""));
         check("file: has the lines", text.contains("a line after the file was made"), text.length() + " bytes");
+        // "<elapsed>s HH:MM:SS.mmm app: ...": both clocks, because one without the other
+        // answered neither "when" nor "how long into the run".
         check("file: a time for each line", java.util.regex.Pattern
-                .compile("(?m)^\\d\\d:\\d\\d:\\d\\d\\.\\d\\d\\d app: a line after")
+                .compile("(?m)^ *[0-9]+[.][0-9]s [0-9][0-9]:[0-9][0-9]:[0-9][0-9][.][0-9][0-9][0-9] app: a line after")
                 .matcher(text).find(), "no clock on the line");
         check("file: a whole line at a time", text.endsWith("\n"), "no trailing newline");
 
