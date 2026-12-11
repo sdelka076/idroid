@@ -598,6 +598,26 @@ static bool is_hint(uint32_t insn) {
   return (insn & 0xFFFFF01Fu) == 0xD503201Fu;
 }
 
+// The kind of instruction ikernel itself stopped on, said in words: the log goes to a phone,
+// and a reader there has neither the build nor a disassembler. A system register access is
+// the one that must be found by reading this line -- it is the class that ended a boot 0.5 s
+// in, and nothing in the log said which one it was (mrs tpidrro_el0, in an entry path that
+// runs at EL1 with SPSel=0).
+static const char* own_insn_kind(uint32_t insn) {
+  if (is_hint(insn)) return "a HINT: skip it, it does nothing";
+  // MSR (register) / MRS: 1101 0101 00L 1 o0 op1 CRn CRm op2 Rt
+  // MRS/MSR take op0=2 or 3 in bits 20..19; SYS/SYSL/DC/IC/AT take 1 -- all with
+  // bits 31..22 = 1101010100 and bit 21 (L) either way. Only the first class names a
+  // register by its CRn/CRm/op2, which is what a reader has to look up.
+  if ((insn & 0xFFD00000u) == 0xD5100000u)
+    return "a system register access (MRS/MSR): this path cannot touch EL1 registers";
+  // SYS / SYSL (cache maintenance, TLB, barriers by name): 1101 0101 00L 0 ...
+  if ((insn & 0xFFC00000u) == 0xD5000000u) return "a SYS/SYSL: cache or TLB maintenance";
+  if ((insn & 0xFF000000u) == 0xD5000000u)
+    return "a barrier or cache/AT op in the 0xD5 space (isb, dsb, dc, ic)";
+  return "not a HINT and not a system instruction the kernel knows";
+}
+
 bool skip_hint(ucontext_t* uc) {
   auto& m = uc->uc_mcontext;
   uint32_t instruction;
@@ -787,7 +807,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     // Without them "host fault signal 4" says only that something in ikernel was refused.
     uint32_t own_insn = 0;
     memcpy(&own_insn, reinterpret_cast<void*>(pc), sizeof own_insn);
-    logf("  ikernel stopped on insn %08x (a HINT or a system register the host refuses?)", own_insn);
+    logf("  ikernel stopped on insn %08x (%s)", own_insn, own_insn_kind(own_insn));
     // Host frame chain (symbolize with llvm-addr2line -e build/android/ikernel).
     uint64_t fp = uc->uc_mcontext.regs[29];
     for (int i = 0; i < 12 && fp && !(fp & 7); ++i) {

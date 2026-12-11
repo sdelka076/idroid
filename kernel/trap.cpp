@@ -69,9 +69,14 @@ void dispatch(ucontext_t* uc) {
         // The copy here then holds whatever that library left, and the first reader of it
         // crashes -- which is one address for every process that reads its TSD through the
         // same library (0x20cf6aa34, nine daemons in a boot).
+        // The register first, but the kernel's own copy wins when the register holds an
+        // address that a user-space thread pointer can never be (the high half: this kernel
+        // itself can read TPIDRRO_EL0 at EL1, where a stale value from a module is a kernel
+        // pointer, and the guest then faults on its first TSD access -- one pc for nine
+        // daemons). The value moved to x18 has to be a guest address or the guest dies.
         uint64_t tsd = 0;
         asm volatile("isb; mrs %0, tpidrro_el0" : "=r"(tsd));
-        if (!tsd && c.th) tsd = c.th->tsd;
+        if ((tsd >> 48) != 0 || !tsd) tsd = c.th ? c.th->tsd : tsd;
         if (tsd) x[18] = tsd;   // and put the register's value back where the guest looks
         x[0] = tsd;
         break;

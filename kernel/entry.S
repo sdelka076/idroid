@@ -38,7 +38,12 @@ idroid_enter_guest_regs:
     ldr x9, [x17, #64]                  // sp
     mov sp, x9
     ldr x18, [x17, #80]                 // x18: the guest's TSD base (Darwin's -ffixed-x18)
-    msr tpidrro_el0, x18                // ...and as the register its code reads through
+    // TPIDRRO_EL0 is NOT written here. It is written only from the guest's own platform call
+    // (trap.cpp case 2), i.e. once guest code runs: this kernel is reached from EL0 with
+    // SPSel=0, and touching an EL1-only system register on that path raises an exception to
+    // the handler, which sees "not in guest" and ends the whole process. That is what
+    // "host fault signal 4 pc 0x236d04" was: an msr inside idroid_enter_guest_regs, before
+    // launchd's first instruction ever ran.
     ldp x0, x1, [x17, #0]
     ldp x2, x3, [x17, #16]
     ldp x4, x5, [x17, #32]
