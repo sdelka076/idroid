@@ -15,9 +15,16 @@ SDK_IOS=$(xcrun --sdk iphoneos --show-sdk-path)
 SDK_MAC=$(xcrun --sdk macosx --show-sdk-path)
 EXTRA=
 if [ ! -f "$SDK_IOS/System/Library/Frameworks/CoreAudio.framework/Headers/AudioServerPlugIn.h" ]; then
-  if [ -f "$SDK_MAC/System/Library/Frameworks/CoreAudio.framework/Headers/AudioServerPlugIn.h" ]; then
-    EXTRA="-iframework $SDK_MAC/System/Library/Frameworks"
-    echo "build-audio.sh: AudioServerPlugIn.h from the macOS SDK ($SDK_MAC)"
+  MAC_CA=$SDK_MAC/System/Library/Frameworks/CoreAudio.framework/Headers
+  if [ -f "$MAC_CA/AudioServerPlugIn.h" ]; then
+    # An include directory, not -iframework: a framework search path would also take the
+    # Mac's CoreFoundation for the link ("ld: building for 'iOS', but linking in dylib ...
+    # built for 'macOS'"). -I is searched before the SDK's frameworks, and the link's
+    # -framework still finds the phone's.
+    mkdir -p build/guest-audio/include
+    ln -sfn "$MAC_CA" build/guest-audio/include/CoreAudio
+    EXTRA="-I build/guest-audio/include"
+    echo "build-audio.sh: AudioServerPlugIn.h from the macOS SDK's headers ($MAC_CA), the iPhoneOS CoreAudio links"
   else
     echo "build-audio.sh: no SDK here has AudioServerPlugIn.h: no speaker driver" >&2
     exit 1
