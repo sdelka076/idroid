@@ -59,7 +59,7 @@ public final class MainActivity extends Activity {
         PanelView.console.reset(fwprepLogPath());
         // The same lines in a file a person can reach: the app's own directory is closed to
         // every file manager and to a cable (Android). Its path is the first line below.
-        java.io.File log = ConsoleLog.LogFile.start(this, "boot");
+        java.io.File log = ConsoleLog.LogFile.startAt(logFile(), "boot");
         PanelView.console.note("Android " + android.os.Build.VERSION.RELEASE + " · " + android.os.Build.MANUFACTURER
                 + " " + android.os.Build.MODEL);
         PanelView.console.note(log != null
@@ -111,6 +111,23 @@ public final class MainActivity extends Activity {
                     }
                 })
                 .show();
+    }
+
+    /**
+     * Where the log file goes: the app's Documents directory, which a file manager and a cable
+     * can reach (Android/data/dev.idroid.panel/files/Documents), and the app's own directory
+     * where there is no external storage. The screen shows the path it got.
+     */
+    private java.io.File logFile() {
+        java.io.File dir = null;
+        try {
+            dir = getExternalFilesDir("Documents");   // no permission from Android 4.4 up
+        } catch (RuntimeException ignored) {
+            // no external storage this moment (a card unmounted): the app's own directory then
+        }
+        if (dir == null) dir = new java.io.File(getFilesDir(), "logs");
+        if (!dir.isDirectory() && !dir.mkdirs()) return new java.io.File(getFilesDir(), "idroid.log");
+        return new java.io.File(dir, "idroid.log");
     }
 
     /**

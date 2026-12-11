@@ -1,7 +1,5 @@
 package dev.idroid.panel;
 
-import android.content.Context;
-
 import java.util.ArrayList;
 import java.util.List;
 
@@ -81,9 +79,9 @@ final class ConsoleLog {
      * The same lines in a file a person can take off the phone: Android restricts an app's own
      * directory (/data/data/dev.idroid.panel/files, where ikernel.log is) to the app itself, so
      * no file manager and no cable reaches it — which is why this app's log could be seen on the
-     * screen and nowhere else. This one is in the Documents directory the system hands to apps
-     * (Android/data/dev.idroid.panel/files/Documents on Android 11 and later; the app's external
-     * files directory below), one file per boot, bounded, and the path is on the screen's log.
+     * screen and nowhere else. This one is in the app's Documents directory (MainActivity names
+     * it: Android/data/dev.idroid.panel/files/Documents on Android 11 and later), one file per
+     * boot, bounded, and the path is the screen's second line.
      */
     static final class LogFile {
         private static final long MAX = 2L * 1024 * 1024;   // plenty for a boot, bounded for the disk
@@ -92,21 +90,11 @@ final class ConsoleLog {
 
         private LogFile() { }
 
-        /** The file this app writes to, made on first use; null where there is no place for it. */
-        static java.io.File start(Context c, String why) {
-            stop();
-            java.io.File dir = null;
-            try {
-                dir = c.getExternalFilesDir("Documents");   // no permission from Android 4.4 up
-            } catch (RuntimeException ignored) {
-                // no external storage this moment (a card unmounted): the app's own directory then
-            }
-            if (dir == null) dir = new java.io.File(c.getFilesDir(), "logs");
-            if (!dir.isDirectory() && !dir.mkdirs()) return null;
-            return startAt(new java.io.File(dir, "idroid.log"), why);
-        }
-
-        /** The same at a named path: what the host's test runs, where there is no Android. */
+        /**
+         * The file, made on first use; null where there is no place for it. Its directory is
+         * the caller's: this class knows nothing of Android, so that the host's test (which
+         * has no Android) compiles and runs it. MainActivity picks the directory.
+         */
         static synchronized java.io.File startAt(java.io.File to, String why) {
             stop();
             file = to;
