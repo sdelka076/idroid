@@ -177,6 +177,12 @@ public final class ConsoleLogTest {
         kf.poll();
         check("kernel fault: named", kf.kernelFault() != null && kf.kernelFault().contains("host fault"),
                 String.valueOf(kf.kernelFault()));
+        // The instruction the kernel said it stopped on, so that one line is a diagnosis.
+        append(kff, "  ikernel stopped on insn d53b4220 (a HINT or a system register the host refuses?)\n");
+        kf.poll();
+        check("kernel fault: the instruction is kept",
+                kf.kernelInsn() != null && kf.kernelInsn().contains("insn d53b4220"),
+                String.valueOf(kf.kernelInsn()));
 
         System.out.println(checks + " checks, " + failures + " failures");
         if (failures > 0) System.exit(1);

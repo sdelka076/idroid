@@ -23,6 +23,7 @@ final class ConsoleLog {
     private String beat;        // the newest heartbeat: one line, not one every five seconds
     private String ending;      // the last line of the log, when it is the boot's end
     private String kernelFault; // the kernel's own crash, which is not a guest's
+    private String kernelInsn;  // the instruction the kernel said it stopped on, if it did
     private String path;
 
     /**
@@ -72,6 +73,7 @@ final class ConsoleLog {
                 // The kernel itself faulting: no guest has started, and no guest ever will on
                 // this build, so the screen must say that rather than a growing quiet time.
                 kernelFault = line.contains("ikernel: host fault") ? line : kernelFault;
+                kernelInsn = line.contains("ikernel stopped on insn") ? line.trim() : kernelInsn;
             }
             lastChangeNanos = System.nanoTime();
             added = true;
@@ -137,6 +139,15 @@ final class ConsoleLog {
     /** The line ikernel wrote when it faulted itself (null while it has not). */
     synchronized String kernelFault() {
         return kernelFault;
+    }
+
+    /**
+     * The instruction a fault in ikernel itself stopped on, as ikernel said it (null when it
+     * said nothing). A phone's operator can send this line and nothing else, and the one
+     * address in it names the instruction: without it a log's last word is a number.
+     */
+    synchronized String kernelInsn() {
+        return kernelInsn;
     }
 
     synchronized List<String> lines() {

@@ -106,6 +106,16 @@ public final class MainActivity extends Activity {
         // every process dead, and no line about it). Here the app is what survives, so it says
         // what the log's last words said: the boot is over, and this is why.
         String fault = PanelView.console.kernelFault();
+        if (fault != null && !toldFault) {
+            // Said once, in the file: a beat repeats the reason every five seconds (and the
+            // panel shows the newest), but a reader scrolling the log wants it where it
+            // happened, not four hundred times. The instruction goes with it.
+            toldFault = true;
+            String insn = PanelView.console.kernelInsn();
+            PanelView.console.note("ikernel stopped in its own code; no guest ran this boot. "
+                    + (insn != null ? insn : "its instruction was not reported")
+                    + " (line above)");
+        }
         String ending = PanelView.console.ending();
         PanelView.console.beat(quiet < 0 ? "nothing yet from the system"
                 : fault != null ? "ikernel itself stopped, so no iOS this run: " + shorten(fault)
@@ -122,6 +132,7 @@ public final class MainActivity extends Activity {
         return line.length() > 90 ? line.substring(0, 90) + "…" : line;
     }
     private volatile boolean started;   // onStart..onStop
+    private boolean toldFault;          // the kernel's own stop, said once to the file
 
     /**
      * A long press: the two things a user asks of a stuck screen — "what is it doing" and

@@ -811,10 +811,13 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       return;
     }
     case SIGILL: {
-      // A HINT the host CPU does not know (an unallocated encoding, or one a newer
-      // architecture added: CSSC's ctz/abs family, PAC's hints on a core without it) is a
-      // no-op by definition. Skipping it is what XNU's own handler does for a HINT, and it is
-      // why a boot must not end here.
+      // These come first, before the "is it in the guest?" question below, because the same
+      // exception happens on both sides of the boundary and only one answer is right for
+      // either. The kernel's own code and the guest's run on one CPU: a HINT it does not know
+      // (NOP's neighbours, the PAC/AUT hints, BTI, or a slot a newer architecture filled) is a
+      // no-op wherever it stands, and a system register it refuses (the PAuth keys, a counter,
+      // a cache maintenance op) is one this kernel answers in software elsewhere. Treating
+      // either as a fault of "the kernel itself" is what ended two boots at 0.3 s and 0.5 s.
       if (skip_hint(uc)) return;
       if (emulate_jscvt(uc) || emulate_pauth(uc) || emulate_sysreg(uc)) return;
       // A fork()ed child runs the parent's stack: a crash in it used to be reported under the
