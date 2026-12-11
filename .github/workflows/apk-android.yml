@@ -276,6 +276,34 @@ jobs:
       # where a step's log cannot be downloaded. The toolchain is the NDK's -- the one that
       # built this file -- because the runner's own PATH has neither llvm-nm nor a disassembler
       # that reads an Android arm64 ELF (its first try with the runner's objdump printed nothing).
+      # Three builds died on one instruction class: an "msr tpidrro_el0, xN" (d51bd0xx) in
+      # ikernel's own code, executed on a path entered from EL0 with SPSel=0, where the write
+      # raises an exception into this kernel's handler and ends the process. Nothing in ikernel
+      # may contain one: guest code reads its thread pointer from x18, which the loader's
+      # rewrite makes the only reader of TPIDRRO_EL0 go away. This step makes a fourth build
+      # impossible instead of trying to read the next log.
+      - name: No TPIDRRO_EL0 access in ikernel's own code
+        run: |
+          set -euo pipefail
+          BIN=build/android/ikernel
+          test -f "$BIN"
+          TC=""
+          for d in "${ANDROID_NDK:-}" "$ANDROID_NDK"/toolchains/llvm/prebuilt/*; do
+            [ -n "$d" ] && [ -x "$d/bin/llvm-objdump" ] && TC="$d/bin" && break
+          done
+          test -n "$TC"
+          # The encodings of MRS/MSR of TPIDRRO_EL0 (op0=3/2, op1=3, CRn=13, CRm=0, op2=2/3):
+          # d53bd0[4-7]x (mrs) and d51bd0[4-7]x (msr), any Rt. The loader's own rewrites are
+          # text patterns in C++, not these encodings, so nothing legitimate matches.
+          bad="$("$TC/llvm-objdump" -d "$BIN" | grep -Ei '\b(d53bd0[4-7][0-9a-f]|d51bd0[4-7][0-9a-f])\b' || true)"
+          if [ -n "$bad" ]; then
+            echo "$bad"
+            first="$(printf '%s\n' "$bad" | head -1)"
+            echo "::error title=TPIDRRO_EL0 in ikernel::$first"
+            exit 1
+          fi
+          echo "no TPIDRRO_EL0 access in ikernel's own code"
+
       - name: The instructions the kernel stopped on (from the phone's logs)
         if: always()
         run: |
