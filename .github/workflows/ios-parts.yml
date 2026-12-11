@@ -40,6 +40,8 @@ jobs:
       # The speaker driver: a CoreAudio server plug-in. AudioServerPlugIn.h is in the macOS SDK
       # and not in the iPhoneOS one; gpu/ like guest/ keeps what the SDK lacks (compat).
       - name: Speaker driver
+        id: audio
+        continue-on-error: true
         run: |
           set +e
           scripts/build-audio.sh > build-audio.log 2>&1
@@ -53,6 +55,8 @@ jobs:
           exit $status
 
       - name: IPA installer
+        id: installer
+        continue-on-error: true
         run: |
           set +e
           scripts/build-installer.sh > build-installer.log 2>&1
@@ -73,6 +77,8 @@ jobs:
           rustup --version
 
       - name: Metal bundle
+        id: bundle
+        continue-on-error: true
         run: |
           scripts/gpu-sources.sh
           set +e
@@ -85,6 +91,15 @@ jobs:
             echo "::error title=Metal bundle failed::$first"
           fi
           exit $status
+
+      - name: Did all three build?
+        run: |
+          audio='${{ steps.audio.outcome }}'
+          installer='${{ steps.installer.outcome }}'
+          bundle='${{ steps.bundle.outcome }}'
+          echo "speaker driver: $audio | IPA installer: $installer | Metal bundle: $bundle"
+          echo "::notice title=iOS parts::speaker driver: $audio, IPA installer: $installer, Metal bundle: $bundle"
+          [ "$audio" = success ] && [ "$installer" = success ] && [ "$bundle" = success ]
 
       # The three, laid out as the APK's assets take them.
       - name: What the APK takes
