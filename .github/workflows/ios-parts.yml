@@ -129,6 +129,7 @@ jobs:
         run: |
           printf 'built from %s by run %s on %s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" \
             "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > out/parts.txt
+          cp out/parts.txt build/ios-parts-parts.txt
           tar czf ios-parts.tar.gz -C out assets parts.txt
           ls -l ios-parts.tar.gz && tar tzf ios-parts.tar.gz | head -20
 
@@ -137,12 +138,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view ios-parts --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-            gh release create ios-parts --repo "$GITHUB_REPOSITORY" --prerelease \
-              --title "iOS parts (built on a Mac)" \
-              --notes "The three parts only Xcode compiles: the speaker driver, the IPA installer,
-          iOS's Metal bundle. Built by .github/workflows/ios-parts.yml; the APK job downloads them."
-          gh release upload ios-parts ios-parts.tar.gz parts.txt --clobber --repo "$GITHUB_REPOSITORY"
+          # The tag names this branch: a release on main would be a claim about main's tree.
+          # It is a moving tag, not a version: each run replaces the file.
+          if gh release view ios-parts --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete ios-parts --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          fi
+          gh release create ios-parts --repo "$GITHUB_REPOSITORY" --prerelease \
+            --target "$GITHUB_REF_NAME" \
+            --title "iOS parts (built on a Mac)" \
+            --notes "The three parts only Xcode compiles: the speaker driver, the IPA installer, iOS's Metal bundle. Built by .github/workflows/ios-parts.yml from ${GITHUB_SHA}; the APK job downloads them."
+          gh release upload ios-parts ios-parts.tar.gz build/ios-parts-parts.txt --clobber --repo "$GITHUB_REPOSITORY"
 
       - uses: actions/upload-artifact@v7
         if: always()
