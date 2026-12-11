@@ -1,0 +1,110 @@
+# The three parts of iDroid that only a Mac can compile, built on a Mac and kept as the run's
+# artifact:
+#
+#   the speaker driver   guest/audio   -> assets/audio/iDroidAudio.driver   (scripts/build-audio.sh)
+#   the IPA installer    guest/installer -> assets/installer/idroid-installd (scripts/build-installer.sh)
+#   iOS's Metal bundle   reims-vgpu's guest/bundle -> assets/gpu/           (scripts/build-gpu.sh bundle)
+#
+# The prompt asks for three; the third is the one that makes iOS draw on the phone's GPU. The
+# APK job (APK (Android-only)) packs whatever assets these are in the repository's release
+# assets for, so nothing is downloaded by hand.
+name: iOS parts (Mac)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['arena/27da1456-idroid']
+    paths: ['guest/**', 'gpu/**', 'scripts/build-audio.sh', 'scripts/build-installer.sh',
+            'scripts/build-gpu.sh', '.github/workflows/ios-parts.yml']
+
+concurrency:
+  group: ios-parts-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  parts:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: What Xcode this runner has
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      # The speaker driver: a CoreAudio server plug-in. AudioServerPlugIn.h is in the macOS SDK
+      # and not in the iPhoneOS one; gpu/ like guest/ keeps what the SDK lacks (compat).
+      - name: Speaker driver
+        run: |
+          set +e
+          scripts/build-audio.sh > build-audio.log 2>&1
+          status=$?
+          tail -40 build-audio.log
+          if [ $status -ne 0 ]; then
+            first=$(grep -m1 -E "error:" build-audio.log || true)
+            [ -n "$first" ] || first="scripts/build-audio.sh exited $status"
+            echo "::error title=speaker driver failed::$first"
+          fi
+          exit $status
+
+      - name: IPA installer
+        run: |
+          set +e
+          scripts/build-installer.sh > build-installer.log 2>&1
+          status=$?
+          tail -40 build-installer.log
+          if [ $status -ne 0 ]; then
+            first=$(grep -m1 -E "error:" build-installer.log || true)
+            [ -n "$first" ] || first="scripts/build-installer.sh exited $status"
+            echo "::error title=IPA installer failed::$first"
+          fi
+          exit $status
+
+      # The Metal bundle: reims-vgpu's sources, this tree's patches, then xcrun clang++ for
+      # arm64e. Its own step, and its own answer.
+      - name: Rust, for the bundle's tree
+        run: |
+          rustup toolchain install nightly --profile minimal >/dev/null 2>&1 || true
+          rustup --version
+
+      - name: Metal bundle
+        run: |
+          scripts/gpu-sources.sh
+          set +e
+          scripts/build-gpu.sh bundle > build-bundle.log 2>&1
+          status=$?
+          tail -60 build-bundle.log
+          if [ $status -ne 0 ]; then
+            first=$(grep -m1 -E "error:" build-bundle.log || true)
+            [ -n "$first" ] || first="(no clang error: see the log's tail above)"
+            echo "::error title=Metal bundle failed::$first"
+          fi
+          exit $status
+
+      # The three, laid out as the APK's assets take them.
+      - name: What the APK takes
+        run: |
+          mkdir -p out/assets/audio out/assets/installer out/assets/gpu
+          [ -d build/guest-audio/iDroidAudio.driver ] &&
+            cp -R build/guest-audio/iDroidAudio.driver out/assets/audio/
+          [ -f build/guest-installer/idroid-installd ] &&
+            cp build/guest-installer/idroid-installd out/assets/installer/
+          [ -d build/gpu/bundle/reims-graphics.bundle ] &&
+            cp -R build/gpu/bundle/reims-graphics.bundle out/assets/gpu/
+          find out -type f -exec sh -c 'echo "$(wc -c <"$1") $1"' _ {} \; | sort -k2
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ios-parts
+          path: |
+            out/
+            build-audio.log
+            build-installer.log
+            build-bundle.log
+          if-no-files-found: warn
