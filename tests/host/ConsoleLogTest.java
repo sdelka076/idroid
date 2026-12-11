@@ -65,6 +65,18 @@ public final class ConsoleLogTest {
         check("replaced: content", log.lines().get(log.lines().size() - 1).equals("fresh"),
                 log.lines().get(log.lines().size() - 1));
 
+        // The file a person takes off the phone: the same lines, in a file that outlives the
+        // screen, and bounded. (The place is the app's; here it is any directory.)
+        File pub = new File(file.getParentFile(), "documents/idroid.log");
+        pub.getParentFile().mkdirs();
+        ConsoleLog.LogFile.startAt(pub, "test");
+        log.note("a line after the file was made");
+        ConsoleLog.LogFile.stop();
+        String text = new String(java.nio.file.Files.readAllBytes(pub.toPath()), StandardCharsets.UTF_8);
+        check("file: made", text.startsWith("# iDroid log: test"), text.lines().findFirst().orElse(""));
+        check("file: has the lines", text.contains("a line after the file was made"), text.length() + " bytes");
+        check("file: a whole line at a time", text.endsWith("\n"), "no trailing newline");
+
         System.out.println(checks + " checks, " + failures + " failures");
         if (failures > 0) System.exit(1);
     }

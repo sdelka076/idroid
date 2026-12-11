@@ -296,7 +296,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
-    /** The last lines, on a dark panel: the newest at the bottom, the oldest cut off at the top. */
+    /**
+     * The last lines, on a dark panel: the newest at the bottom, the oldest cut off at the
+     * top, and a long line folded onto the ones under it rather than run off the screen. A
+     * device's log is mostly long lines, and a photograph of half of each is no use.
+     */
     private void drawConsole(Canvas c, long now) {
         java.util.List<String> lines = console.lines();
         float pad = getWidth() * 0.03f;
@@ -305,14 +309,40 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         textPaint.setTextAlign(Paint.Align.LEFT);
         textPaint.setColor(0xFF9BE49B);
         c.drawRect(0, 0, getWidth(), getHeight(), consoleBack);
+        // From the newest back, folding each line, until the screen is full: a stuck boot's
+        // last words are at the tail of the log.
+        float width = getWidth() - pad * 2;
         int fits = Math.max(1, (int) ((getHeight() - pad * 2) / (size * 1.35f)));
-        int from = Math.max(0, lines.size() - fits);
+        java.util.List<String> shown = new java.util.ArrayList<>();
+        for (int i = lines.size() - 1; i >= 0 && shown.size() < fits; i--) {
+            java.util.List<String> folded = fold(lines.get(i), width);
+            for (int j = folded.size() - 1; j >= 0 && shown.size() < fits; j--) shown.add(0, folded.get(j));
+        }
         float y = pad + size;
-        for (int i = from; i < lines.size(); i++, y += size * 1.35f)
-            c.drawText(lines.get(i), pad, y, textPaint);
+        for (String line : shown) {
+            c.drawText(line, pad, y, textPaint);
+            y += size * 1.35f;
+        }
         // Nothing yet is itself information: the panel is up before the system says anything.
         if (lines.isEmpty()) c.drawText("waiting for output…", pad, pad + size, textPaint);
         textPaint.setTextAlign(Paint.Align.CENTER);
+    }
+
+    /** One log line as it fits `width`: the rest folded under it, which is how it is read. */
+    private java.util.List<String> fold(String line, float width) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String rest = line;
+        while (!rest.isEmpty() && out.size() < 12) {  // one line is not a page either
+            int n = textPaint.breakText(rest, true, width, null);
+            if (n <= 0) break;
+            out.add(rest.substring(0, n));
+            rest = rest.substring(n);
+        }
+        if (!rest.isEmpty() && !out.isEmpty()) {
+            String last = out.get(out.size() - 1);
+            out.set(out.size() - 1, (last.isEmpty() ? last : last.substring(0, last.length() - 1)) + "…");
+        }
+        return out;
     }
 
     private final Paint consoleBack = new Paint() {{

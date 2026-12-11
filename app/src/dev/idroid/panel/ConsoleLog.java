@@ -1,5 +1,7 @@
 package dev.idroid.panel;
 
+import android.content.Context;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -69,8 +71,89 @@ final class ConsoleLog {
     }
 
     private void add(String line) {
-        lines.add(line.length() > 400 ? line.substring(0, 400) + "…" : line);
+        line = line.length() > 400 ? line.substring(0, 400) + "…" : line;
+        lines.add(line);
         while (lines.size() > CAPACITY) lines.remove(0);
+        LogFile.write(line);
+    }
+
+    /**
+     * The same lines in a file a person can take off the phone: Android restricts an app's own
+     * directory (/data/data/dev.idroid.panel/files, where ikernel.log is) to the app itself, so
+     * no file manager and no cable reaches it — which is why this app's log could be seen on the
+     * screen and nowhere else. This one is in the Documents directory the system hands to apps
+     * (Android/data/dev.idroid.panel/files/Documents on Android 11 and later; the app's external
+     * files directory below), one file per boot, bounded, and the path is on the screen's log.
+     */
+    static final class LogFile {
+        private static final long MAX = 2L * 1024 * 1024;   // plenty for a boot, bounded for the disk
+        private static java.io.File file;
+        private static java.io.Writer writer;
+
+        private LogFile() { }
+
+        /** The file this app writes to, made on first use; null where there is no place for it. */
+        static java.io.File start(Context c, String why) {
+            stop();
+            java.io.File dir = null;
+            try {
+                dir = c.getExternalFilesDir("Documents");   // no permission from Android 4.4 up
+            } catch (RuntimeException ignored) {
+                // no external storage this moment (a card unmounted): the app's own directory then
+            }
+            if (dir == null) dir = new java.io.File(c.getFilesDir(), "logs");
+            if (!dir.isDirectory() && !dir.mkdirs()) return null;
+            return startAt(new java.io.File(dir, "idroid.log"), why);
+        }
+
+        /** The same at a named path: what the host's test runs, where there is no Android. */
+        static synchronized java.io.File startAt(java.io.File to, String why) {
+            stop();
+            file = to;
+            try {
+                writer = new java.io.OutputStreamWriter(new java.io.FileOutputStream(file, false), "UTF-8");
+                writer.write("# iDroid log: " + why + "\n# " + new java.util.Date() + "\n");
+                writer.flush();
+            } catch (java.io.IOException e) {
+                writer = null;
+                file = null;
+            }
+            return file;
+        }
+
+        /** Stops at a bound: a boot that runs for days must not fill the phone. */
+        static synchronized void write(String line) {
+            if (writer == null) return;
+            try {
+                if (file.length() > MAX) {
+                    writer.write("# (log stopped at " + (MAX >> 20) + " MB)\n");
+                    writer.flush();
+                    writer = null;
+                    return;
+                }
+                writer.write(line);
+                writer.write("\n");
+                writer.flush();     // a crash loses nothing that was said before it
+            } catch (java.io.IOException e) {
+                writer = null;
+            }
+        }
+
+        static synchronized java.io.File current() {
+            return file;
+        }
+
+        static synchronized void stop() {
+            if (writer != null) {
+                try {
+                    writer.flush();
+                    writer.close();
+                } catch (java.io.IOException ignored) {
+                    // nothing left to say about it
+                }
+            }
+            writer = null;
+        }
     }
 
     private static int lastNewline(byte[] b, int n) {

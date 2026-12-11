@@ -108,6 +108,8 @@
     <string name="console_show">Show the log over the picture</string>
     <string name="console_hide">Hide the log</string>
     <string name="console_restart">Restart iOS</string>
+    <string name="console_share">Save or send the log file</string>
+    <string name="console_no_file">This build wrote no log file: the lines on the screen are all there is.</string>
     <string name="console_copy">Copy the log</string>
     <string name="console_copied">The log is copied</string>
     <string name="firmware_delete_title">Delete the downloaded firmware?</string>

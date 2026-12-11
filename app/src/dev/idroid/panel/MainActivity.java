@@ -57,8 +57,14 @@ public final class MainActivity extends Activity {
     /** What is over the panel when the picture is not there, and on request (PanelView). */
     private void startWatchingTheLog() {
         PanelView.console.reset(fwprepLogPath());
+        // The same lines in a file a person can reach: the app's own directory is closed to
+        // every file manager and to a cable (Android). Its path is the first line below.
+        java.io.File log = ConsoleLog.LogFile.start(this, "boot");
         PanelView.console.note("Android " + android.os.Build.VERSION.RELEASE + " · " + android.os.Build.MANUFACTURER
                 + " " + android.os.Build.MODEL);
+        PanelView.console.note(log != null
+                ? "log file: " + log.getAbsolutePath()
+                : "no place for a log file: only this screen has the log");
         for (Components.Part part : Components.parts(this))
             if (!part.present) PanelView.console.note("this build has no " + part.name + ": " + part.detail);
         Components.Signature sig = Components.signature(this);
@@ -86,6 +92,7 @@ public final class MainActivity extends Activity {
                         getString(showing ? R.string.console_hide : R.string.console_show),
                         getString(R.string.console_restart),
                         getString(R.string.console_copy),
+                        getString(R.string.console_share),
                 }, (d, which) -> {
                     if (which == 0) {
                         if (showing) panel.hideConsole(); else panel.showConsole(true);
@@ -93,15 +100,39 @@ public final class MainActivity extends Activity {
                         Kernel.shutdown();  // the next onStart boots it again from the root
                         finish();
                         startActivity(getIntent());
-                    } else {
+                    } else if (which == 2) {
                         android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
                         StringBuilder all = new StringBuilder();
                         for (String line : PanelView.console.lines()) all.append(line).append('\n');
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("iDroid log", all));
                         android.widget.Toast.makeText(this, R.string.console_copied, android.widget.Toast.LENGTH_SHORT).show();
+                    } else {
+                        shareLog();
                     }
                 })
                 .show();
+    }
+
+    /**
+     * The log file, out to wherever the user wants it: a chat with themselves, a drive, mail.
+     * The only way a file in this app's storage leaves the phone without a cable and adb.
+     */
+    private void shareLog() {
+        java.io.File f = ConsoleLog.LogFile.current();
+        if (f == null || !f.isFile()) {
+            android.widget.Toast.makeText(this, R.string.console_no_file, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        // The app has no FileProvider and no androidx: what a share may attach has to be a
+        // file:// URI this app reads, and the flags that let the receiving app read it.
+        android.net.Uri uri = android.net.Uri.fromFile(f);
+        android.content.Intent send = new android.content.Intent(android.content.Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(android.content.Intent.EXTRA_SUBJECT, "iDroid log")
+                .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                .putExtra(android.content.Intent.EXTRA_TEXT, f.getAbsolutePath())
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(android.content.Intent.createChooser(send, getString(R.string.console_share)));
     }
 
     /** ikernel's log (Kernel.boot writes it), which is what the console shows. */
