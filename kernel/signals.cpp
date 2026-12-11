@@ -348,6 +348,13 @@ void log_guest_frames(uint64_t fp) {
   }
 }
 
+// --dump-kevents: crash reports carry the kqueue flight recorder and every kqueue's knotes.
+// Off by default: a crash a boot survives (libc++abi's abort() in one guest) needs its own
+// reason, and 160 lines of another subsystem's events beside it is what buried it.
+bool g_dump_wanted = false;
+
+void signals_set_dump_kevents() { g_dump_wanted = true; }
+
 namespace {
 
 // Reads guest memory that may not be mapped: false where any of it is not.
@@ -520,34 +527,9 @@ bool image_at(uint64_t pc, char* name, size_t cap, uint64_t* off) {
 
 void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
   auto& m = uc->uc_mcontext;
-  // Not on every crash: the flight recorder's 160 lines (and every kqueue's knotes) were
-  // three quarters of one boot's log, and a crash the boot survives -- libc++abi's abort() in
-  // a guest that has nothing to do with kqueue -- buried it. `kill -USR1` asks for it
-  // (si_code <= 0 below, the dump path), and --log trap has the events as they happen.
-  if (g_dump_wanted) kevent::dump_recent();
-  // A crash the process itself raised (abort(), an uncaught exception, a failing assert) has
-  // si_code <= 0, and the instruction it stopped on is inside the C library's raise() -- which
-  // says nothing about why. The reason is what the library left in __crash_info, and that is
-  // printed as the first line rather than the last of seventy.
-  const bool raised = sig != SIGTRAP && sig != SIGSEGV && si->si_code <= 0;
-  logf("ikernel: guest %s (%s pid %d): signal %d code %d pc %#llx lr %#llx sp %#llx fault %#llx%s", why,
+  logf("ikernel: guest %s (%s pid %d): signal %d code %d pc %#llx lr %#llx sp %#llx fault %#llx", why,
        g_exe_path, proc::self_pid(), sig, si->si_code, (unsigned long long)m.pc, (unsigned long long)m.regs[30],
-       (unsigned long long)m.sp, (unsigned long long)reinterpret_cast<uint64_t>(si->si_addr),
-       raised ? " (raised by the process itself: its reason, if it left one, is below)" : "");
-  // Registers and frames only for a fault the platform gave (a bad address, a bad
-  // instruction): in a raised abort they are the library's raise() frames, the same in every
-  // process, and they are what buried the reason in the log that found this.
-  if (raised) {
-    uint32_t insn = 0;
-    char image[256] = "";
-    uint64_t off = 0;
-    if (vm::in_guest(m.pc)) memcpy(&insn, reinterpret_cast<void*>(m.pc), sizeof insn);
-    if (image_at(m.pc, image, sizeof image, &off))
-      logf("  at %s+%#llx (insn %08x)", image, (unsigned long long)off, insn);
-    log_crash_messages();
-    trap::guest_crashed(sig);
-    return;
-  }
+       (unsigned long long)m.sp, (unsigned long long)reinterpret_cast<uint64_t>(si->si_addr));
   for (int i = 0; i < 30; i += 4)
     logf("  x%-2d %016llx x%-2d %016llx x%-2d %016llx x%-2d %016llx", i,
          (unsigned long long)m.regs[i], i + 1, (unsigned long long)m.regs[i + 1], i + 2,
@@ -788,7 +770,8 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       if (f[0] <= fp) break;
       fp = f[0];
     }
-    if (si->si_code <= 0) kevent::dump_recent();  // sent by kill(1): a state dump was asked for
+    // kill -USR1 from a guest: a state dump was asked for, so the recorder goes with it.
+    if (si->si_code <= 0) kevent::dump_recent();
     signal(sig, SIG_DFL);
     return;
   }
@@ -802,6 +785,16 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     }
     case SIGILL:
       if (emulate_jscvt(uc) || emulate_pauth(uc) || emulate_sysreg(uc)) return;
+      if (g_dump_wanted) kevent::dump_recent();
+      // A signal the process raised itself (abort(), an uncaught C++ exception, a failing
+      // assertion) has si_code <= 0, and it stops inside the C library's raise(): the
+      // registers and the frames are the same in every process and say nothing. Its reason
+      // is what the library left in __crash_info, said here, without the dump around it.
+      if (si->si_code <= 0) {
+        logf("ikernel: guest %s (pid %d) aborted: it raised the signal itself", g_exe_path, proc::self_pid());
+        log_crash_messages();
+        break;
+      }
       crash_report(sig, si, uc, "illegal instruction");
       break;
     case SIGTRAP:
@@ -819,9 +812,6 @@ void probe_add(uint64_t addr, int hits, int reg, int64_t off, int64_t off2) {
   if (g_nprobes < 64) g_probes[g_nprobes++] = {addr, 0, 0, hits, false, false, reg, off, off2};
 }
 
-// --dump-kevents: every crash report carries the kqueue flight recorder and every kqueue's
-// knotes. A crash the boot survives wants only its own reason, so this is off unless asked.
-bool g_dump_wanted = false;
 bool g_probes_on = false;
 std::atomic<uint32_t> g_probe_traps{0};
 uint32_t g_probe_after = 2000;  // --probe-after N: arm at the program's Nth trap

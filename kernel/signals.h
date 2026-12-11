@@ -99,6 +99,11 @@ extern uint32_t g_probe_after;
 void probe_tick();  // every trap: arms the probes at the program's 2000th
 void install_seccomp();
 
+// --dump-kevents: crash reports carry the kqueue flight recorder (off: a crash a boot
+// survives is otherwise three quarters of the log, and its own reason is in it somewhere).
+void signals_set_dump_kevents();
+bool signals_dump_kevents();
+
 }  // namespace idroid
 
 // regs: x0..x7, sp, pc, x18
