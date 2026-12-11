@@ -22,7 +22,9 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  # The three parts go into a release (tag `ios-parts`) that the APK job downloads: a workflow
+  # cannot depend on another workflow's job, and a release asset is what both can reach.
+  contents: write
 
 jobs:
   parts:
@@ -99,6 +101,7 @@ jobs:
           exit $status
 
       - name: Did all three build?
+        id: did
         run: |
           audio='${{ steps.audio.outcome }}'
           installer='${{ steps.installer.outcome }}'
@@ -119,12 +122,35 @@ jobs:
             cp -R build/gpu/bundle/reims-graphics.bundle out/assets/gpu/
           find out -type f -exec sh -c 'echo "$(wc -c <"$1") $1"' _ {} \; | sort -k2
 
+      # The parts, and which commit built them, as one file the APK job takes.
+      - name: Pack what the APK takes
+        if: steps.did.outcome == 'success'
+        id: pack
+        run: |
+          printf 'built from %s by run %s on %s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > out/parts.txt
+          tar czf ios-parts.tar.gz -C out assets parts.txt
+          ls -l ios-parts.tar.gz && tar tzf ios-parts.tar.gz | head -20
+
+      - name: Publish them for the APK job
+        if: steps.pack.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view ios-parts --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create ios-parts --repo "$GITHUB_REPOSITORY" --prerelease \
+              --title "iOS parts (built on a Mac)" \
+              --notes "The three parts only Xcode compiles: the speaker driver, the IPA installer,
+          iOS's Metal bundle. Built by .github/workflows/ios-parts.yml; the APK job downloads them."
+          gh release upload ios-parts ios-parts.tar.gz parts.txt --clobber --repo "$GITHUB_REPOSITORY"
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ios-parts
           path: |
             out/
+            ios-parts.tar.gz
             build-audio.log
             build-installer.log
             build-bundle.log

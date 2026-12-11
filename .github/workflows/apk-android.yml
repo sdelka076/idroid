@@ -122,7 +122,7 @@ jobs:
     # The GPU's host and the three iOS parts (the Mac job: the speaker driver, the IPA
     # installer, iOS's Metal bundle), each when it built, and the APK either way: an install
     # of the firmware must not depend on an upstream Rust workspace or on a Mac runner.
-    needs: [gpu-host, ios-parts]
+    needs: gpu-host
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -139,29 +139,36 @@ jobs:
           name: gpu-host-linux
           path: build/gpu-out
 
-      # The Mac's three, laid out as build-apk.sh looks for them.
+      # The Mac's three: the `ios-parts` release the Mac workflow (iOS parts (Mac)) uploads to.
+      # A release, not an artifact: a workflow cannot depend on another workflow's job.
       - name: The speaker driver, the IPA installer and iOS's Metal bundle
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: ios-parts
-          path: build/ios-parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/ios-parts
+          if gh release download ios-parts --repo "$GITHUB_REPOSITORY" \
+               --pattern ios-parts.tar.gz --dir build/ios-parts --clobber 2>/dev/null; then
+            tar xzf build/ios-parts/ios-parts.tar.gz -C build/ios-parts
+            cat build/ios-parts/parts.txt || true
+          else
+            echo "::warning title=no iOS parts::the Mac job has not published them; this APK has no sound and no IPA installer"
+          fi
 
       - name: Put the Mac's parts where build-apk.sh takes them
         run: |
           P=build/ios-parts
-          if [ -d "$P/out/assets/audio/iDroidAudio.driver" ]; then
-            mkdir -p build/guest-audio && cp -R "$P/out/assets/audio/iDroidAudio.driver" build/guest-audio/
+          if [ -d "$P/assets/audio/iDroidAudio.driver" ]; then
+            mkdir -p build/guest-audio && cp -R "$P/assets/audio/iDroidAudio.driver" build/guest-audio/
           else
             echo "::warning title=no speaker driver::the Mac job gave no iDroidAudio.driver; iOS gets no sound"
           fi
-          if [ -f "$P/out/assets/installer/idroid-installd" ]; then
-            mkdir -p build/guest-installer && cp "$P/out/assets/installer/idroid-installd" build/guest-installer/
+          if [ -f "$P/assets/installer/idroid-installd" ]; then
+            mkdir -p build/guest-installer && cp "$P/assets/installer/idroid-installd" build/guest-installer/
           else
             echo "::warning title=no IPA installer::the Mac job gave no idroid-installd"
           fi
-          if [ -d "$P/out/assets/gpu/reims-graphics.bundle" ]; then
-            mkdir -p build/gpu/bundle && cp -R "$P/out/assets/gpu/reims-graphics.bundle" build/gpu/bundle/
+          if [ -d "$P/assets/gpu/reims-graphics.bundle" ]; then
+            mkdir -p build/gpu/bundle && cp -R "$P/assets/gpu/reims-graphics.bundle" build/gpu/bundle/
           else
             echo "::warning title=no Metal bundle::the Mac job gave no reims-graphics.bundle"
           fi
