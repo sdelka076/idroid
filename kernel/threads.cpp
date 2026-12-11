@@ -62,6 +62,8 @@ void* host_thread_main(void* arg) {
     (void)first;
   }
   th->tsd = s.regs.x18;
+  // The register as well as the copy: entry.S loads x18 from here, so the two agree, and a
+  // guest that reads TPIDRRO_EL0 (as the system's own code does) gets its TSD.
   set_port_slot(s.regs);
   idroid_enter_guest_regs(&s.regs.x[0]);
 }

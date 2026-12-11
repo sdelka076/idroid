@@ -75,10 +75,26 @@ public final class MainActivity extends Activity {
             public void run() {
                 if (isFinishing()) return;
                 if (PanelView.console.poll()) panel.invalidate();
+                heartbeat(h, this);
                 h.postDelayed(this, 1000);
             }
         });
     }
+
+    /**
+     * A line every few seconds whether or not ikernel said anything: a boot that stops saying
+     * anything is what a hung screen looks like from the inside, and a file that just ends
+     * cannot be told from a file that was cut. This one says how long it has been quiet.
+     */
+    private void heartbeat(android.os.Handler h, Runnable again) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastBeat < 5000) return;
+        lastBeat = now;
+        long said = PanelView.console.lastChange();
+        PanelView.console.beat(said == 0 ? "waiting" : (now - said) / 1000 + " s quiet");
+    }
+
+    private long lastBeat;
 
     /**
      * A long press: the two things a user asks of a stuck screen — "what is it doing" and
@@ -126,8 +142,27 @@ public final class MainActivity extends Activity {
             // no external storage this moment (a card unmounted): the app's own directory then
         }
         if (dir == null) dir = new java.io.File(getFilesDir(), "logs");
-        if (!dir.isDirectory() && !dir.mkdirs()) return new java.io.File(getFilesDir(), "idroid.log");
-        return new java.io.File(dir, "idroid.log");
+        if (!dir.isDirectory() && !dir.mkdirs())
+            dir = new java.io.File(getFilesDir(), "");
+        // A file per run, named for its start: the same file opened again emptied what was in
+        // it (a boot that ran 523 s had 180 s of lines in its file). The old ones stay, up to
+        // ten, so a log from before a restart is still there to send.
+        java.text.SimpleDateFormat stamp =
+                new java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", java.util.Locale.ROOT);
+        prune(dir, 10);
+        return new java.io.File(dir, "idroid-" + stamp.format(new java.util.Date()) + ".log");
+    }
+
+    /** Keeps the newest `keep` log files: a phone is not a log server. */
+    private static void prune(java.io.File dir, int keep) {
+        java.io.File[] all = dir.listFiles();
+        if (all == null) return;
+        java.util.List<java.io.File> logs = new java.util.ArrayList<>();
+        for (java.io.File f : all)
+            if (f.isFile() && f.getName().startsWith("idroid-") && f.getName().endsWith(".log")) logs.add(f);
+        if (logs.size() < keep) return;
+        logs.sort((a, b) -> a.getName().compareTo(b.getName()));   // the stamp sorts as time
+        for (int i = 0; i < logs.size() - keep + 1; i++) logs.get(i).delete();
     }
 
     /**

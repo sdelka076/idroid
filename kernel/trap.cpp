@@ -55,12 +55,27 @@ void dispatch(ucontext_t* uc) {
   if (num == 0x80000000ull) {  // platform call
     switch (static_cast<uint32_t>(x[3])) {
       case 2:  // set cthread: the guest's TPIDRRO_EL0, which its code reads from x18
-        if (c.th) c.th->tsd = x[0];
+        if (c.th) {
+          c.th->tsd = x[0];
+          // The register itself, which is what the guest's code reads (and what this reads
+          // back below): x18 is only the copy that code compiled with -ffixed-x18 keeps.
+          asm volatile("msr tpidrro_el0, %0; isb" ::"r"(x[0]));
+        }
         x[18] = x[0];
         break;
-      case 3:
-        x[0] = c.th ? c.th->tsd : x[18];
+      case 3: {
+        // From the register, not from x18: x18 is not callee-saved in Darwin's ABI and a
+        // library built without -ffixed-x18 writes over it (UIKit's toolchain does not fix it).
+        // The copy here then holds whatever that library left, and the first reader of it
+        // crashes -- which is one address for every process that reads its TSD through the
+        // same library (0x20cf6aa34, nine daemons in a boot).
+        uint64_t tsd = 0;
+        asm volatile("isb; mrs %0, tpidrro_el0" : "=r"(tsd));
+        if (!tsd && c.th) tsd = c.th->tsd;
+        if (tsd) x[18] = tsd;   // and put the register's value back where the guest looks
+        x[0] = tsd;
         break;
+      }
       default:
         ILOG(kMissing, "platform call %llu", (unsigned long long)x[3]);
         break;

@@ -18,6 +18,8 @@ final class ConsoleLog {
 
     private final List<String> lines = new ArrayList<>();
     private long read;          // bytes of the file already read
+    private long lastChange;    // elapsedRealtime of the last line the system gave
+    private final long startedNanos = System.nanoTime();
     private String path;
 
     /** Starts over: a new boot's log is a new log. */
@@ -76,6 +78,21 @@ final class ConsoleLog {
         if (c == ' ' || c == '\t') return false;                       // registers, frames, knote/kq dumps
         if (line.startsWith("  ")) return false;
         return true;                                                   // the head of every report
+    }
+
+    /** When a line last arrived (elapsedRealtime), so that silence can be measured. */
+    synchronized long lastChange() {
+        return lastChange;
+    }
+
+    /**
+     * The heartbeat: a line that says the screen is alive and how long the log has been quiet.
+     * Written to the file, drawn on the screen last (it is the newest line), and not counted
+     * as a change -- it is not news from the system.
+     */
+    synchronized void beat(String quiet) {
+        String line = "app: alive " + (System.nanoTime() - startedNanos) / 1_000_000_000L + "s in, " + quiet;
+        add(line);
     }
 
     synchronized List<String> lines() {

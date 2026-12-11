@@ -291,6 +291,19 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   idroid_enter_guest_regs(&r.x[0]);
 }
 
+// How many processes still exist. Zero means the boot is over in a way nothing can come back
+// from: there is no launchd, no daemon, nobody to start anything, and the host has nothing to
+// serve -- which is what a screen that never changes again is (it stayed for two hours once,
+// with the log's last line two seconds after the boot's last crash).
+int live_count() {
+  if (!g) return 0;
+  int n = 0;
+  shm::Hold h(g->lock);
+  for (int k = 0; k < kMaxProcs; ++k)
+    if (g->procs[k].used && !g->procs[k].exited) ++n;
+  return n;
+}
+
 void on_exit(int status) {
   if (!g) return;
   // pid 1 is the system: the guest's launchd ending is not one process of a boot but the end

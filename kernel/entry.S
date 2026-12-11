@@ -37,7 +37,8 @@ idroid_enter_guest_regs:
     ldr x16, [x17, #72]                 // pc
     ldr x9, [x17, #64]                  // sp
     mov sp, x9
-    ldr x18, [x17, #80]
+    ldr x18, [x17, #80]                 // x18: the guest's TSD base (Darwin's -ffixed-x18)
+    msr tpidrro_el0, x18                // ...and as the register its code reads through
     ldp x0, x1, [x17, #0]
     ldp x2, x3, [x17, #16]
     ldp x4, x5, [x17, #32]

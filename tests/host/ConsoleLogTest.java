@@ -82,6 +82,23 @@ public final class ConsoleLogTest {
                 .matcher(text).find(), "no clock on the line");
         check("file: a whole line at a time", text.endsWith("\n"), "no trailing newline");
 
+        // A second run must not empty the first run's file: that is what a fixed name did, and
+        // 343 s of one boot were lost to it. And the heartbeat is a line like any other.
+        File dir = file.getParentFile();
+        ConsoleLog second = new ConsoleLog();
+        File two = new File(dir, "idroid-2026-12-11_09-30-00.log");
+        ConsoleLog.LogFile.startAt(two, "second run");
+        second.note("a line of the second run");
+        second.beat("0 s quiet");
+        ConsoleLog.LogFile.stop();
+        String one = new String(java.nio.file.Files.readAllBytes(pub.toPath()), StandardCharsets.UTF_8);
+        String both = new String(java.nio.file.Files.readAllBytes(two.toPath()), StandardCharsets.UTF_8);
+        check("second run: the first file survives", one.contains("a line after the file was made"),
+                one.length() + " bytes");
+        check("second run: its own file", both.contains("a line of the second run"), both.length() + " bytes");
+        check("heartbeat: a line with the quiet time", both.contains("alive ") && both.contains("s in, 0 s quiet"),
+                both.lines().filter(l -> l.contains("alive")).findFirst().orElse(""));
+
         System.out.println(checks + " checks, " + failures + " failures");
         if (failures > 0) System.exit(1);
     }
