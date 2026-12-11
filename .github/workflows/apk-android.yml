@@ -93,6 +93,7 @@ jobs:
             ls -l "build/gpu/$f"
           done
 
+
       # Flat, so the APK job knows where each file goes.
       - name: What the APK takes
         if: success()
@@ -270,29 +271,35 @@ jobs:
 
       # The kernel faulted on the phone at two addresses a phone's log can give and a phone
       # cannot resolve: 0x23732c (gone since the HINT skip) and 0x236d04 (still there, right
-      # after launchd's first instruction). Read the instructions at those addresses here,
-      # where the build's own binutils and the binary both are, and annotate the run with
-      # them: the annotations survive even where a step's log cannot be downloaded.
+      # after launchd's first instruction). Read what is at those addresses here, where the
+      # binary and its toolchain both are, and annotate the run: the annotations survive even
+      # where a step's log cannot be downloaded. The toolchain is the NDK's -- the one that
+      # built this file -- because the runner's own PATH has neither llvm-nm nor a disassembler
+      # that reads an Android arm64 ELF (its first try with the runner's objdump printed nothing).
       - name: The instructions the kernel stopped on (from the phone's logs)
         if: always()
         run: |
           set -u
           BIN=build/android/ikernel
           [ -f "$BIN" ] || { echo "::warning title=no ikernel::$BIN is missing"; exit 0; }
-          NM="$(command -v llvm-nm || true)"
-          OD="$(command -v llvm-objdump || true)"
-          [ -n "$OD" ] || OD="$(command -v objdump || true)"
+          TC=""
+          for d in "${ANDROID_NDK:-}" "$ANDROID_NDK"/toolchains/llvm/prebuilt/*; do
+            [ -n "$d" ] && [ -x "$d/bin/llvm-nm" ] && TC="$d/bin" && break
+          done
+
+          if [ -z "$TC" ]; then
+            echo "::warning title=no NDK binutils::neither llvm-nm nor llvm-objdump found"; exit 0
+          fi
+          echo "toolchain: $TC"
+          "$TC/llvm-nm" -C --defined-only -n "$BIN" > build/nm.txt
           for pc in 0x23732c 0x236d04; do
-            line="$(printf '%s' "$pc")"
-            if [ -n "$NM" ]; then
-              sym="$("$NM" -C --defined-only "$BIN" 2>/dev/null | awk -v a=$((pc)) '
-                { v=strtonum("0x" $1) } v <= a { s=$0 } END { print s }')"
-            else
-              sym="(no llvm-nm)"
-            fi
-            insn="$("$OD" -d --start-address=$((pc-0x10)) --stop-address=$((pc+0x8)) "$BIN" 2>/dev/null \
-              | grep -E '^ *[0-9a-f]+:' | tail -3 | tr '\n' ' | ')"
-            echo "::notice title=kernel pc $pc::${sym} || ${insn}"
+            a=$((pc))
+            fn="$(awk -v a="$a" '{ if (strtonum("0x" $1) <= a) { line=$0 } } END { print line }' build/nm.txt)"
+            dis="$("$TC/llvm-objdump" -d --arch-name=aarch64 --start-address=$((a-8)) --stop-address=$((a+8)) "$BIN" 2>&1 \
+                   | grep -E '^[[:space:]]*[0-9a-f]+:' | tr '\n' '|')"
+            echo "pc $pc: $fn"
+            echo "pc $pc insn: $dis"
+            echo "::notice title=kernel pc $pc::${fn} || ${dis}"
           done
 
       - name: APK
