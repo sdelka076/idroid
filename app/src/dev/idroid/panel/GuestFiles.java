@@ -27,9 +27,22 @@ final class GuestFiles {
 
     private GuestFiles() { }
 
+    /**
+     * Puts the two in the root, at every boot, and says on the screen's log what it did: these
+     * are the parts a build made without Xcode does not have, so "is there sound" is answered
+     * here, in the app, rather than by a platform that loads no driver and says nothing.
+     */
     static void install(Context c, File root) {
-        copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
-        if (copy(c, "assets/installer/", new File(root, "usr/libexec")) > 0) installerJob(c, root);
+        int audio = copy(c, "assets/audio/iDroidAudio.driver/",
+                new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
+        if (audio > 0) PanelView.console.note("speaker driver in the root (" + audio + " files)");
+        else PanelView.console.note("this build has no speaker driver: iOS has no sound");
+        if (copy(c, "assets/installer/", new File(root, "usr/libexec")) > 0) {
+            PanelView.console.note("IPA installer daemon in the root");
+            installerJob(c, root);
+        } else {
+            PanelView.console.note("this build has no IPA installer: no IPA installs");
+        }
     }
 
     /**
