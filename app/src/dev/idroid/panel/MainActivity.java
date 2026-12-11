@@ -101,11 +101,24 @@ public final class MainActivity extends Activity {
         // The quiet time is ConsoleLog's own clock, asked as a duration: the two nanos clocks
         // were subtracted from each other once, and every beat said "waiting".
         long quiet = PanelView.console.quietMillis();
+        // The watchdog that can work: the kernel's own thread was in the guest it watched, so
+        // it ended with the guest and never said a word (a log that sat "286 s quiet" with
+        // every process dead, and no line about it). Here the app is what survives, so it says
+        // what the log's last words said: the boot is over, and this is why.
+        String ending = PanelView.console.ending();
         PanelView.console.beat(quiet < 0 ? "nothing yet from the system"
+                : ending != null ? "the boot is over (" + seconds(quiet) + " silent): " + shorten(ending)
                 : (quiet / 1000) + " s quiet");
     }
 
     private long lastBeat;
+
+    private static String seconds(long ms) { return (ms / 1000) + " s"; }
+
+    /** A log line as the panel can show it: the beat is one line, and it has to fit. */
+    private static String shorten(String line) {
+        return line.length() > 90 ? line.substring(0, 90) + "…" : line;
+    }
     private volatile boolean started;   // onStart..onStop
 
     /**

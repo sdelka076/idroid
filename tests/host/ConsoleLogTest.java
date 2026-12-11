@@ -153,6 +153,20 @@ public final class ConsoleLogTest {
         check("beat: the newest beat is the one shown",
                 screen.get(screen.size() - 1).contains("49 s quiet"), screen.get(screen.size() - 1));
 
+        // The boot's end, as the kernel writes it (it cannot watch itself: that line is the
+        // last thing its own process says). The app reads it afterwards and can name the end.
+        ConsoleLog end = new ConsoleLog();
+        File ef = new File(dir, "ending.log");
+        ef.delete();
+        append(ef, "ikernel: pid 1 (/sbin/launchd) exits, status 0x6 -- the system's launchd has ended\n");
+        end.reset(ef.getPath());
+        end.poll();
+        check("ending: not said before it is", end.ending() == null, String.valueOf(end.ending()));
+        append(ef, "ikernel: the boot is over\n");
+        end.poll();
+        check("ending: read from the log", end.ending() != null && end.ending().contains("the boot is over"),
+                String.valueOf(end.ending()));
+
         System.out.println(checks + " checks, " + failures + " failures");
         if (failures > 0) System.exit(1);
     }

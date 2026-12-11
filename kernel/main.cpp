@@ -15,12 +15,9 @@
 #include "loader.h"
 #include "log.h"
 
-#include <thread>
-
 #include "path.h"
 #include "signals.h"
 
-extern "C" void idroid_watchdog();
 #include "threads.h"
 #include "ipc.h"
 #include "shm.h"
@@ -176,9 +173,10 @@ int main(int argc, char** argv) {
   int gargc = 0;
   for (int k = i; k < argc && gargc < 63; ++k) gargv[gargc++] = argv[k];
   gargv[gargc] = nullptr;
-  // The first process is about to run; from here a boot that loses every process is visible
-  // (idroid_watchdog, kernel/signals.cpp). A thread of the kernel's own: the guest's threads
-  // are the ones that end.
-  std::thread(idroid_watchdog).detach();
+  // No thread of the kernel's here: this process is the guest's pid 1, it forks every other
+  // process (proc.cpp), and a thread over fork is a deadlock waiting for its moment. A boot
+  // that loses every process is seen from outside, where something survives it: the app
+  // polls ikernel.log and the panel (MainActivity), because no line written by this process
+  // can outlive it.
   proc::exec_image(program, gargv, envs);
 }

@@ -1,7 +1,5 @@
 #include "signals.h"
 
-#include <chrono>
-#include <thread>
 
 #include <cstdint>
 #include <linux/filter.h>
@@ -730,28 +728,6 @@ extern "C" ThreadHost* idroid_thread_host_for_enter() {
   // regular bionic pthread stack could probe its guard page at (sp & ~(256KiB - 1)).
   if (g_tls_th) return g_tls_th;
   return current_thread();
-}
-
-// A boot with no processes left: said once, then the host ends. Without this the kernel waits
-// for a guest that cannot come back -- the panel keeps answering, the screen never changes,
-// and nothing in the log says why (it did, for two hours).
-extern "C" void idroid_watchdog() {
-  bool empty = false;
-  for (;;) {
-    std::this_thread::sleep_for(std::chrono::seconds(2));
-    int n = proc::live_count();
-    if (n > 0) {
-      if (empty) logf("ikernel: a process exists again (%d): the boot is not over", n);
-      empty = false;
-      continue;
-    }
-    if (!empty) {
-      empty = true;
-      logf("ikernel: no process is left -- the last one has ended and nothing can start "
-           "another (launchd is gone). The boot is over; ending the host so that the screen's "
-           "silence is a fact rather than a wait");
-    }
-  }
 }
 
 extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {

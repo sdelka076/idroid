@@ -38,7 +38,6 @@ trap::Sys wait4(trap::Ctx& c, const uint64_t* a);
 trap::Sys kill(trap::Ctx& c, const uint64_t* a);
 trap::Sys getppid();
 // How many processes still exist (0: the boot is over, nothing can start another).
-int live_count();
 
 // The guest path of a process's executable (false: no such process).
 bool path_of(int32_t pid, char* out, size_t cap);

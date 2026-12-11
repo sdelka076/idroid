@@ -21,6 +21,7 @@ final class ConsoleLog {
     private long lastChangeNanos; // System.nanoTime of the last line the system gave, 0 for none
     private long startedNanos = System.nanoTime();  // a new log starts the count again
     private String beat;        // the newest heartbeat: one line, not one every five seconds
+    private String ending;      // the last line of the log, when it is the boot's end
     private String path;
 
     /**
@@ -64,7 +65,10 @@ final class ConsoleLog {
             if (end <= 0) return false;  // nothing complete yet
             String text = new String(buf, 0, end, "UTF-8");
             read += end;
-            for (String line : text.split("\n")) add(line);
+            for (String line : text.split("\n")) {
+                add(line);
+                ending = line.contains("the boot is over") ? line : ending;
+            }
             lastChangeNanos = System.nanoTime();
             added = true;
         } catch (java.io.IOException e) {
@@ -114,6 +118,16 @@ final class ConsoleLog {
         // the beats, because there the timeline is worth having.
         beat = "app: alive " + (System.nanoTime() - startedNanos) / 1_000_000_000L + "s in, " + quiet;
         LogFile.write(beat);
+    }
+
+    /**
+     * Why the boot ended, if the log's own last words said so (the kernel writes them when the
+     * system's launchd is gone): null while the log has not said it. The kernel cannot say this
+     * about itself -- that line is written by the process that then ends -- so this is read
+     * afterwards, by the app, which outlives it.
+     */
+    synchronized String ending() {
+        return ending;
     }
 
     synchronized List<String> lines() {
