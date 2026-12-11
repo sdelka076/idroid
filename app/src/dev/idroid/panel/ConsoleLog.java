@@ -22,6 +22,7 @@ final class ConsoleLog {
     private long startedNanos = System.nanoTime();  // a new log starts the count again
     private String beat;        // the newest heartbeat: one line, not one every five seconds
     private String ending;      // the last line of the log, when it is the boot's end
+    private String kernelFault; // the kernel's own crash, which is not a guest's
     private String path;
 
     /**
@@ -68,6 +69,9 @@ final class ConsoleLog {
             for (String line : text.split("\n")) {
                 add(line);
                 ending = line.contains("the boot is over") ? line : ending;
+                // The kernel itself faulting: no guest has started, and no guest ever will on
+                // this build, so the screen must say that rather than a growing quiet time.
+                kernelFault = line.contains("ikernel: host fault") ? line : kernelFault;
             }
             lastChangeNanos = System.nanoTime();
             added = true;
@@ -128,6 +132,11 @@ final class ConsoleLog {
      */
     synchronized String ending() {
         return ending;
+    }
+
+    /** The line ikernel wrote when it faulted itself (null while it has not). */
+    synchronized String kernelFault() {
+        return kernelFault;
     }
 
     synchronized List<String> lines() {

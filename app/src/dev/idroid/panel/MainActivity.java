@@ -105,8 +105,10 @@ public final class MainActivity extends Activity {
         // it ended with the guest and never said a word (a log that sat "286 s quiet" with
         // every process dead, and no line about it). Here the app is what survives, so it says
         // what the log's last words said: the boot is over, and this is why.
+        String fault = PanelView.console.kernelFault();
         String ending = PanelView.console.ending();
         PanelView.console.beat(quiet < 0 ? "nothing yet from the system"
+                : fault != null ? "ikernel itself stopped, so no iOS this run: " + shorten(fault)
                 : ending != null ? "the boot is over (" + seconds(quiet) + " silent): " + shorten(ending)
                 : (quiet / 1000) + " s quiet");
     }

@@ -167,6 +167,17 @@ public final class ConsoleLogTest {
         check("ending: read from the log", end.ending() != null && end.ending().contains("the boot is over"),
                 String.valueOf(end.ending()));
 
+        // The kernel's own fault: no guest line follows it, and a screen that showed only a
+        // growing quiet time hid that the kernel itself had stopped (0.3 s into a boot).
+        ConsoleLog kf = new ConsoleLog();
+        File kff = new File(dir, "hostfault.log");
+        kff.delete();
+        append(kff, "ikernel: host fault signal 4 pc 0x23732c lr 0x237314 addr 0x23732c (/sbin/launchd)\n");
+        kf.reset(kff.getPath());
+        kf.poll();
+        check("kernel fault: named", kf.kernelFault() != null && kf.kernelFault().contains("host fault"),
+                String.valueOf(kf.kernelFault()));
+
         System.out.println(checks + " checks, " + failures + " failures");
         if (failures > 0) System.exit(1);
     }

@@ -587,6 +587,26 @@ Aarch64FpsimdContext* find_fpsimd_context(ucontext_t* uc) {
   return nullptr;
 }
 
+// Is this a HINT? AArch64 puts the HINTs in one encoding group: bits 31..12 = 0xD5032, with
+// the operation in bits 11..5 and 11111 in bits 4..0. NOP, YIELD, WFE, WFI, SEV, SEVL, the
+// PAC/AUT hints, BTI, and the unallocated slots a newer architecture may fill. By definition
+// a HINT does nothing where the core does not know it, so it is never a fault: XNU's handler
+// skips one, and this handler must too, or the host's ignorance of a HINT ends a boot.
+// (The rest of the 0xD5 space is a system instruction -- MSR/MRS/SYS/DC -- which is not a
+// HINT and has to keep going to emulate_sysreg.)
+static bool is_hint(uint32_t insn) {
+  return (insn & 0xFFFFF01Fu) == 0xD503201Fu;
+}
+
+bool skip_hint(ucontext_t* uc) {
+  auto& m = uc->uc_mcontext;
+  uint32_t instruction;
+  memcpy(&instruction, reinterpret_cast<void*>(m.pc), sizeof instruction);
+  if (!is_hint(instruction)) return false;
+  m.pc += 4;  // a HINT the host does not know is still a HINT: it did its nothing
+  return true;
+}
+
 bool emulate_pauth(ucontext_t* uc) {
   auto& m = uc->uc_mcontext;
   uint32_t instruction;
@@ -762,6 +782,12 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
          (unsigned long long)uc->uc_mcontext.regs[30],
          (unsigned long long)reinterpret_cast<uint64_t>(si->si_addr), g_exe_path);
+    // The instruction the kernel itself stopped on, and the number of the library function
+    // that holds the pc: the two numbers a reader can look up without a phone's symbols.
+    // Without them "host fault signal 4" says only that something in ikernel was refused.
+    uint32_t own_insn = 0;
+    memcpy(&own_insn, reinterpret_cast<void*>(pc), sizeof own_insn);
+    logf("  ikernel stopped on insn %08x (a HINT or a system register the host refuses?)", own_insn);
     // Host frame chain (symbolize with llvm-addr2line -e build/android/ikernel).
     uint64_t fp = uc->uc_mcontext.regs[29];
     for (int i = 0; i < 12 && fp && !(fp & 7); ++i) {
@@ -784,7 +810,12 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       if (th) call_leave(th, uc);
       return;
     }
-    case SIGILL:
+    case SIGILL: {
+      // A HINT the host CPU does not know (an unallocated encoding, or one a newer
+      // architecture added: CSSC's ctz/abs family, PAC's hints on a core without it) is a
+      // no-op by definition. Skipping it is what XNU's own handler does for a HINT, and it is
+      // why a boot must not end here.
+      if (skip_hint(uc)) return;
       if (emulate_jscvt(uc) || emulate_pauth(uc) || emulate_sysreg(uc)) return;
       // A fork()ed child runs the parent's stack: a crash in it used to be reported under the
       // parent's name (`g_exe_path`), so 41 of one boot's crashes read as one process and hid
@@ -802,6 +833,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       }
       crash_report(sig, si, uc, "illegal instruction");
       break;
+    }
     case SIGTRAP:
       if (probe_hit(uc)) return;
       crash_report(sig, si, uc, "breakpoint (brk)");
