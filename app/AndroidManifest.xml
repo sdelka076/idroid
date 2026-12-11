@@ -22,12 +22,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- The log file beside ikernel.log, where a file manager and a cable can reach it:
-         Android 11 and later hide an app's Android/data directory from both, and this asks for
-         that one tree back (the app's own external directory only). Older Android ignores it.
-         Where even that is refused, the path is on the screen and "Save or send the log file"
-         writes it wherever the user picks. -->
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <!-- No MANAGE_EXTERNAL_STORAGE: its hint (ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION with
+         a package:// URI) is an intent a Galaxy A16 answers by ending the process, so the app
+         died the moment it was started. The log file lives in the app's own Documents directory
+         (Android/data/dev.idroid.panel/files/Documents) and leaves the phone by the share sheet. -->
 
     <application
         android:label="iDroid"

@@ -49,6 +49,13 @@ final class Kernel {
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer
         cmd.addAll(Gpu.start(c, home));  // hardware rendering, where the GPU's host starts
         cmd.addAll(lines(new File(home, "ikernel.args")));
+        // The kernel says almost nothing by default (55 lines in a five-hundred-second boot),
+        // and the one line that ended the boot was launchd's own assertion. These make it say
+        // what it decided and what it could not answer: the loader's patches, and every trap a
+        // path here has no answer for. Nothing of it is used unless a file names something
+        // else, so a boot whose files/ikernel.args exists stays exactly as that file says.
+        cmd.add("--log");
+        cmd.add("load,missing");
         java.util.List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         try {
