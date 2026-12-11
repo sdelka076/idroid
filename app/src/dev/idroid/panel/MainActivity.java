@@ -54,6 +54,10 @@ public final class MainActivity extends Activity {
         startWatchingTheLog();
     }
 
+    /** One log file and one count for this app process, however many times the activity is made. */
+    private static java.io.File runLog;
+    
+
     /** What is over the panel when the picture is not there, and on request (PanelView). */
     private void startWatchingTheLog() {
         PanelView.console.reset(fwprepLogPath());
@@ -74,8 +78,12 @@ public final class MainActivity extends Activity {
             @Override
             public void run() {
                 if (isFinishing()) return;
-                if (PanelView.console.poll()) panel.invalidate();
-                heartbeat(h, this);
+                // Nothing is read or said while the app is in the background: a beat every
+                // five seconds for hours is a log file full of beats and no boot.
+                if (started) {
+                    if (PanelView.console.poll()) panel.invalidate();
+                    heartbeat(h, this);
+                }
                 h.postDelayed(this, 1000);
             }
         });
@@ -90,11 +98,15 @@ public final class MainActivity extends Activity {
         long now = android.os.SystemClock.elapsedRealtime();
         if (now - lastBeat < 5000) return;
         lastBeat = now;
-        long said = PanelView.console.lastChange();
-        PanelView.console.beat(said == 0 ? "waiting" : (now - said) / 1000 + " s quiet");
+        // The quiet time is ConsoleLog's own clock, asked as a duration: the two nanos clocks
+        // were subtracted from each other once, and every beat said "waiting".
+        long quiet = PanelView.console.quietMillis();
+        PanelView.console.beat(quiet < 0 ? "nothing yet from the system"
+                : (quiet / 1000) + " s quiet");
     }
 
     private long lastBeat;
+    private volatile boolean started;   // onStart..onStop
 
     /**
      * A long press: the two things a user asks of a stuck screen — "what is it doing" and
@@ -135,6 +147,7 @@ public final class MainActivity extends Activity {
      * where there is no external storage. The screen shows the path it got.
      */
     private java.io.File logFile() {
+        if (runLog != null) return runLog;   // this process's run keeps its file
         java.io.File dir = null;
         try {
             dir = getExternalFilesDir("Documents");   // no permission from Android 4.4 up
@@ -150,7 +163,8 @@ public final class MainActivity extends Activity {
         java.text.SimpleDateFormat stamp =
                 new java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", java.util.Locale.ROOT);
         prune(dir, 10);
-        return new java.io.File(dir, "idroid-" + stamp.format(new java.util.Date()) + ".log");
+        runLog = new java.io.File(dir, "idroid-" + stamp.format(new java.util.Date()) + ".log");
+        return runLog;
     }
 
     /** Keeps the newest `keep` log files: a phone is not a log server. */
@@ -283,6 +297,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        started = true;
         final android.content.Context app = getApplicationContext();
         new Thread(() -> {  // (it looks for a running system over the network first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
@@ -300,6 +315,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        started = false;
         sound.stop();
         link.stop();
         homeReady.stop();

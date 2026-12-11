@@ -17,16 +17,28 @@ final class ConsoleLog {
     static final int CAPACITY = 400;
 
     private final List<String> lines = new ArrayList<>();
-    private long read;          // bytes of the file already read
-    private long lastChange;    // elapsedRealtime of the last line the system gave
-    private final long startedNanos = System.nanoTime();
+    private long read;            // bytes of the file already read
+    private long lastChangeNanos; // System.nanoTime of the last line the system gave, 0 for none
+    private long startedNanos = System.nanoTime();  // a new log starts the count again
+    private String beat;        // the newest heartbeat: one line, not one every five seconds
     private String path;
 
-    /** Starts over: a new boot's log is a new log. */
+    /**
+     * Starts over, unless it is the same log: an activity made again while its process lives
+     * (out of the app and back in) is the same boot, and clearing the lines and starting the
+     * count again made a running boot look like one that had just begun.
+     */
     synchronized void reset(String file) {
+        if (path != null && path.equals(file)) {
+            add("app: the app was opened again; this boot's log carries on");
+            return;
+        }
         lines.clear();
         path = file;
         read = 0;
+        beat = null;
+        lastChangeNanos = 0;
+        startedNanos = System.nanoTime();
         add("— " + file + " —");
     }
 
@@ -53,6 +65,7 @@ final class ConsoleLog {
             String text = new String(buf, 0, end, "UTF-8");
             read += end;
             for (String line : text.split("\n")) add(line);
+            lastChangeNanos = System.nanoTime();
             added = true;
         } catch (java.io.IOException e) {
             add("cannot read " + path + ": " + e);
@@ -80,9 +93,13 @@ final class ConsoleLog {
         return true;                                                   // the head of every report
     }
 
-    /** When a line last arrived (elapsedRealtime), so that silence can be measured. */
-    synchronized long lastChange() {
-        return lastChange;
+    /**
+     * How long the system has been quiet, in ms: -1 when it never said anything. A duration,
+     * not a timestamp, so that the caller's clock (elapsedRealtime) and this one (nanoTime)
+     * cannot be compared by mistake -- they were, and every beat said "waiting".
+     */
+    synchronized long quietMillis() {
+        return lastChangeNanos == 0 ? -1 : (System.nanoTime() - lastChangeNanos) / 1_000_000L;
     }
 
     /**
@@ -91,8 +108,12 @@ final class ConsoleLog {
      * as a change -- it is not news from the system.
      */
     synchronized void beat(String quiet) {
-        String line = "app: alive " + (System.nanoTime() - startedNanos) / 1_000_000_000L + "s in, " + quiet;
-        add(line);
+        // One line, replaced each time: appending every five seconds filled the screen's four
+        // hundred lines with heartbeats within half an hour and pushed the boot's own log out
+        // of it -- the log looked empty while the phone said "0s in" for hours. The file keeps
+        // the beats, because there the timeline is worth having.
+        beat = "app: alive " + (System.nanoTime() - startedNanos) / 1_000_000_000L + "s in, " + quiet;
+        LogFile.write(beat);
     }
 
     synchronized List<String> lines() {
@@ -103,6 +124,7 @@ final class ConsoleLog {
     synchronized List<String> screenLines() {
         List<String> out = new ArrayList<>();
         for (String line : lines) if (shownOnScreen(line)) out.add(line);
+        if (beat != null) out.add(beat);   // the newest thing said is this app's own
         return out;
     }
 
@@ -144,6 +166,9 @@ final class ConsoleLog {
          * has no Android) compiles and runs it. MainActivity picks the directory.
          */
         static synchronized java.io.File startAt(java.io.File to, String why) {
+            // The same file, still open, is this run's: an activity made again must not cut
+            // one boot's log in two, and must not start its clock again.
+            if (writer != null && file != null && file.equals(to)) return file;
             stop();
             startedNanos = System.nanoTime();
             file = to;

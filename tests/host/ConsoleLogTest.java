@@ -82,8 +82,8 @@ public final class ConsoleLogTest {
                 .matcher(text).find(), "no clock on the line");
         check("file: a whole line at a time", text.endsWith("\n"), "no trailing newline");
 
-        // A second run must not empty the first run's file: that is what a fixed name did, and
-        // 343 s of one boot were lost to it. And the heartbeat is a line like any other.
+        // A second run must not empty the first run's file: that is what a fixed name did.
+        // And the heartbeat is a line like any other in the file.
         File dir = file.getParentFile();
         ConsoleLog second = new ConsoleLog();
         File two = new File(dir, "idroid-2026-12-11_09-30-00.log");
@@ -96,8 +96,62 @@ public final class ConsoleLogTest {
         check("second run: the first file survives", one.contains("a line after the file was made"),
                 one.length() + " bytes");
         check("second run: its own file", both.contains("a line of the second run"), both.length() + " bytes");
-        check("heartbeat: a line with the quiet time", both.contains("alive ") && both.contains("s in, 0 s quiet"),
+        check("heartbeat: in the file, with the quiet time", both.contains("alive ") && both.contains("s in, 0 s quiet"),
                 both.lines().filter(l -> l.contains("alive")).findFirst().orElse(""));
+
+        // The app made again while the same boot runs: out of the app and back in. The old code
+        // cleared the lines and started the clock again, so a boot hours old showed "0s in" and
+        // a fresh log -- the phone looked like it restarted iOS and the timer never reset.
+        File again = new File(dir, "idroid-2026-12-11_10-00-00.log");
+        ConsoleLog.LogFile.startAt(again, "a boot");
+        ConsoleLog run = new ConsoleLog();
+        run.reset(file.getPath());
+        run.note("this boot says something");
+        run.reset(file.getPath());   // the activity made again: same log
+        check("opened again: the lines stay", run.lines().stream().anyMatch(l -> l.contains("this boot says")),
+                run.lines().toString());
+        check("opened again: said so", run.lines().stream().anyMatch(l -> l.contains("this boot's log carries on")),
+                run.lines().toString());
+        File same = ConsoleLog.LogFile.startAt(again, "boot");
+        run.note("after being opened again");
+        check("opened again: the same file, not a new one", same.equals(again), String.valueOf(same));
+        ConsoleLog.LogFile.stop();
+        String kept = new String(java.nio.file.Files.readAllBytes(again.toPath()), StandardCharsets.UTF_8);
+        check("opened again: one file holds both halves",
+                kept.contains("this boot says something") && kept.contains("after being opened again"),
+                kept.length() + " bytes");
+        check("opened again: one file, one start",
+                kept.indexOf("# iDroid log: a boot") == kept.lastIndexOf("# iDroid log:"), "two headers");
+        run.reset(again.getPath());
+        ConsoleLog.LogFile.startAt(again, "a boot");
+
+        // The quiet time is a duration, asked of the log itself. It used to be a timestamp on
+        // another clock, and the subtraction overflowed, so every beat read "waiting".
+        ConsoleLog quiet = new ConsoleLog();
+        quiet.reset(new File(dir, "quiet-nothing.log").getPath());
+        check("quiet: nothing yet is -1, not a wrong number", quiet.quietMillis() == -1,
+                String.valueOf(quiet.quietMillis()));
+        File qf = new File(dir, "quiet.log");
+        append(qf, "one line\n");
+        quiet.reset(qf.getPath());
+        quiet.poll();
+        long q = quiet.quietMillis();
+        check("quiet: a line just read is a small number", q >= 0 && q < 60_000, String.valueOf(q));
+
+        // The screen keeps the boot's own log: the beat is one line, not one every five seconds.
+        ConsoleLog shown = new ConsoleLog();
+        File sf = new File(dir, "screen.log");
+        append(sf, "ikernel: the boot says this\n");
+        shown.reset(sf.getPath());
+        shown.poll();
+        for (int i = 0; i < 50; i++) shown.beat(i + " s quiet");
+        List<String> screen = shown.screenLines();
+        check("beat: the boot's line is still on the screen",
+                screen.stream().anyMatch(l -> l.contains("the boot says this")), screen.toString());
+        check("beat: one beat on the screen, the newest",
+                screen.stream().filter(l -> l.startsWith("app: alive ")).count() == 1, screen.toString());
+        check("beat: the newest beat is the one shown",
+                screen.get(screen.size() - 1).contains("49 s quiet"), screen.get(screen.size() - 1));
 
         System.out.println(checks + " checks, " + failures + " failures");
         if (failures > 0) System.exit(1);
