@@ -64,8 +64,39 @@ final class ConsoleLog {
         add("app: " + line);
     }
 
+    /**
+     * Is this line a boot's story, or is it detail that buries the story? The screen has room
+     * for about forty lines and one crash report is seventy: a log that opened with a stack
+     * dump and forty kqueue dumps hid the two lines that mattered (a guest's abort(), and the
+     * end of the system's launchd). The file keeps everything; the screen keeps this.
+     */
+    static boolean shownOnScreen(String line) {
+        if (line.isEmpty()) return true;
+        char c = line.charAt(0);
+        if (c == ' ' || c == '\t') return false;                       // registers, frames, knote/kq dumps
+        if (line.startsWith("  ")) return false;
+        return true;                                                   // the head of every report
+    }
+
     synchronized List<String> lines() {
         return new ArrayList<>(lines);
+    }
+
+    /** The lines the screen shows: {@link #shownOnScreen} of the newest, still CAPACITY-bounded. */
+    synchronized List<String> screenLines() {
+        List<String> out = new ArrayList<>();
+        for (String line : lines) if (shownOnScreen(line)) out.add(line);
+        return out;
+    }
+
+    /**
+     * A count of what the whole log holds and what was kept off the screen, so that a summary
+     * row can say so instead of leaving a reader to wonder what is missing.
+     */
+    synchronized int hidden() {
+        int kept = 0;
+        for (String line : lines) if (shownOnScreen(line)) kept++;
+        return lines.size() - kept;
     }
 
     private void add(String line) {
@@ -110,6 +141,9 @@ final class ConsoleLog {
         }
 
         /** Stops at a bound: a boot that runs for days must not fill the phone. */
+        private static final java.text.SimpleDateFormat CLOCK =
+                new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT);
+
         static synchronized void write(String line) {
             if (writer == null) return;
             try {
@@ -119,6 +153,8 @@ final class ConsoleLog {
                     writer = null;
                     return;
                 }
+                writer.write(CLOCK.format(new java.util.Date()));
+                writer.write(' ');
                 writer.write(line);
                 writer.write("\n");
                 writer.flush();     // a crash loses nothing that was said before it

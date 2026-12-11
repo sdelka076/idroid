@@ -75,6 +75,9 @@ public final class ConsoleLogTest {
         String text = new String(java.nio.file.Files.readAllBytes(pub.toPath()), StandardCharsets.UTF_8);
         check("file: made", text.startsWith("# iDroid log: test"), text.lines().findFirst().orElse(""));
         check("file: has the lines", text.contains("a line after the file was made"), text.length() + " bytes");
+        check("file: a time for each line", java.util.regex.Pattern
+                .compile("(?m)^\\d\\d:\\d\\d:\\d\\d\\.\\d\\d\\d app: a line after")
+                .matcher(text).find(), "no clock on the line");
         check("file: a whole line at a time", text.endsWith("\n"), "no trailing newline");
 
         System.out.println(checks + " checks, " + failures + " failures");

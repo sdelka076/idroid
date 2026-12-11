@@ -293,7 +293,14 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
 
 void on_exit(int status) {
   if (!g) return;
-  if (self().pid == 1 || log_on(Log::kLoad))
+  // pid 1 is the system: the guest's launchd ending is not one process of a boot but the end
+  // of the boot, and every line after it is a system without a supervisor -- the crashes, the
+  // aborts, the "backboardd isn't running". Say that, in the words a reader needs.
+  if (self().pid == 1)
+    logf("ikernel: pid 1 (%s) exits, status %#x -- the system's launchd has ended: no process "
+         "that follows is supervised, the boot is over (what it said before it stopped, above)",
+         self().path, status);
+  else if (log_on(Log::kLoad))
     logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
   {
     shm::Hold h(g->lock);

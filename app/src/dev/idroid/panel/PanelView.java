@@ -302,7 +302,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      * device's log is mostly long lines, and a photograph of half of each is no use.
      */
     private void drawConsole(Canvas c, long now) {
-        java.util.List<String> lines = console.lines();
+        java.util.List<String> lines = console.screenLines();
+        int hidden = console.hidden();
         float pad = getWidth() * 0.03f;
         float size = Math.max(9f, getWidth() * 0.026f);
         textPaint.setTextSize(size);
@@ -325,6 +326,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         // Nothing yet is itself information: the panel is up before the system says anything.
         if (lines.isEmpty()) c.drawText("waiting for output…", pad, pad + size, textPaint);
+        // And what the file has that the screen does not say so: the file is the full log.
+        if (hidden > 0) {
+            textPaint.setColor(0xFF7FA07F);
+            textPaint.setTextAlign(Paint.Align.RIGHT);
+            c.drawText("+" + hidden + " detail lines in the file", getWidth() - pad, pad + size, textPaint);
+        }
         textPaint.setTextAlign(Paint.Align.CENTER);
     }
 
