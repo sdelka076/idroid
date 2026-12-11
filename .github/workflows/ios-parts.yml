@@ -48,8 +48,10 @@ jobs:
           status=$?
           tail -40 build-audio.log
           if [ $status -ne 0 ]; then
-            first=$(grep -m1 -E "error:" build-audio.log || true)
-            [ -n "$first" ] || first="scripts/build-audio.sh exited $status"
+            # The log's own lines, in the annotation: a linker's complaint is what follows
+            # "Undefined symbols" or "ld: ", not "linker command failed".
+            first=$(grep -E "error:|Undefined symbols|ld: |fatal error" build-audio.log | head -4 | tr '\n' '|')
+            [ -n "$first" ] || first="build-audio failed with exit code $status"
             echo "::error title=speaker driver failed::$first"
           fi
           exit $status
@@ -63,8 +65,10 @@ jobs:
           status=$?
           tail -40 build-installer.log
           if [ $status -ne 0 ]; then
-            first=$(grep -m1 -E "error:" build-installer.log || true)
-            [ -n "$first" ] || first="scripts/build-installer.sh exited $status"
+            # The log's own lines, in the annotation: a linker's complaint is what follows
+            # "Undefined symbols" or "ld: ", not "linker command failed".
+            first=$(grep -E "error:|Undefined symbols|ld: |fatal error" build-installer.log | head -4 | tr '\n' '|')
+            [ -n "$first" ] || first="build-installer failed with exit code $status"
             echo "::error title=IPA installer failed::$first"
           fi
           exit $status
@@ -86,8 +90,10 @@ jobs:
           status=$?
           tail -60 build-bundle.log
           if [ $status -ne 0 ]; then
-            first=$(grep -m1 -E "error:" build-bundle.log || true)
-            [ -n "$first" ] || first="(no clang error: see the log's tail above)"
+            # The log's own lines, in the annotation: a linker's complaint is what follows
+            # "Undefined symbols" or "ld: ", not "linker command failed".
+            first=$(grep -E "error:|Undefined symbols|ld: |fatal error" build-bundle.log | head -4 | tr '\n' '|')
+            [ -n "$first" ] || first="build-bundle failed with exit code $status"
             echo "::error title=Metal bundle failed::$first"
           fi
           exit $status
