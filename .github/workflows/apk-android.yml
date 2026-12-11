@@ -292,10 +292,13 @@ jobs:
             [ -n "$d" ] && [ -x "$d/bin/llvm-objdump" ] && TC="$d/bin" && break
           done
           test -n "$TC"
-          # The encodings of MRS/MSR of TPIDRRO_EL0 (op0=3/2, op1=3, CRn=13, CRm=0, op2=2/3):
-          # d53bd0[4-7]x (mrs) and d51bd0[4-7]x (msr), any Rt. The loader's own rewrites are
-          # text patterns in C++, not these encodings, so nothing legitimate matches.
-          bad="$("$TC/llvm-objdump" -d "$BIN" | grep -Ei '\b(d53bd0[4-7][0-9a-f]|d51bd0[4-7][0-9a-f])\b' || true)"
+          # Only TPIDRRO_EL0: d53bd06R for a read, d51bd06R for a write, where R is the
+          # destination register (0xD51BD060 | Rt) -- so a write to x18 is d51bd072, and the
+          # low nibble is 6 or 7, never 4 or 5. TPIDR_EL0 (d53bd04R / d51bd04R) is legal from
+          # EL0 and this kernel uses it on purpose (thread_prepare saves it, the trap path
+          # restores the guest's): matching it too failed a build for working code
+          # ("mrs x8, TPIDR_EL0" in install_seccomp).
+          bad="$("$TC/llvm-objdump" -d "$BIN" | grep -Ei '\b(d53bd0[67][0-9a-f]|d51bd0[67][0-9a-f])\b' || true)"
           if [ -n "$bad" ]; then
             echo "$bad"
             first="$(printf '%s\n' "$bad" | head -1)"
