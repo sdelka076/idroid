@@ -15,6 +15,22 @@
 namespace idroid::trap {
 namespace {
 
+// The last calls the system's launchd made (see the ring in trap()): what it was doing when it
+// stopped. Written and read on one thread of one process, so no lock.
+constexpr int kRing = 24;
+struct Rec {
+  int num;         // the syscall number
+  int err;         // what the kernel answered: 0, or an errno
+  uint64_t a[4];   // its first four arguments
+  uint64_t result;
+  bool known;      // false: a number bsd_name() has no name for (an unimplemented call)
+};
+struct Ring { Rec recs[kRing]; int next; };
+Ring& pid1_ring() {
+  static Ring ring;
+  return ring;
+}
+
 // The guest's return addresses: lr, then the frame-pointer chain (frames are in guest
 // memory, which is this process's memory).
 void log_frames(int tid, const ucontext_t* uc) {
@@ -116,7 +132,27 @@ void dispatch(ucontext_t* uc) {
   ILOG(kEnter, "[%d] > %s(%#llx, %#llx, %#llx, %#llx)", c.th ? c.th->host_tid : 0, bsd_name(n),
        (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3]);
   if (log_on(Log::kTrap) && log_on(Log::kCaller)) log_frames(c.th ? c.th->host_tid : 0, uc);
+  // The last calls the system's launchd made before it stopped. It stops on an assertion of its
+  // own (launchd + 333176 : 0xf) that names no call, and there are no symbols -- but the calls it
+  // made on its last breath say what it was waiting on, and every one the kernel answered with an
+  // error is where the two sides stopped agreeing. Guarded by the pid, so other processes pay one
+  // compare.
+  const bool pid1 = proc::self_pid() == 1;
+  int slot = -1;
+  if (pid1) {
+    Ring& ring = pid1_ring();
+    slot = ring.next++ % kRing;
+    Rec& rec = ring.recs[slot];
+    rec.num = n;
+    for (int i = 0; i < 4; ++i) rec.a[i] = a[i];
+    rec.err = 0; rec.result = 0;
+    rec.known = bsd_name(n) != nullptr;
+  }
   Sys r = bsd(c, n, a);
+  if (pid1) {
+    Rec& rec = pid1_ring().recs[slot];
+    rec.err = r.err; rec.result = r.v0;
+  }
   ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,
        bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
        (unsigned long long)a[3], r.err ? "errno " : "",
@@ -138,6 +174,19 @@ void guest_crashed(int sig) {
   signal(sig, SIG_DFL);
   raise(sig);  // the parent's wait sees the signal
   _exit(128 + sig);
+}
+
+void dump_pid1_ring() {
+  Ring& ring = pid1_ring();
+  const int count = ring.next < kRing ? ring.next : kRing;
+  logf("  pid 1's last %d calls, oldest first (n, arguments, answer):", count);
+  for (int i = 0; i < count; ++i) {
+    const Rec& r = ring.recs[(ring.next + kRing - count + i) % kRing];
+    const char* name = bsd_name(r.num);
+    logf("    %s %#llx %#llx %#llx %#llx -> %s%#llx", name ? name : "(no name for this number)",
+         (unsigned long long)r.a[0], (unsigned long long)r.a[1], (unsigned long long)r.a[2],
+         (unsigned long long)r.a[3], r.err ? "errno " : "", (unsigned long long)(r.err ? r.err : r.result));
+  }
 }
 
 }  // namespace idroid::trap

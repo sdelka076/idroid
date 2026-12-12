@@ -1449,6 +1449,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
            (unsigned long long)a[n == B_abort_with_payload ? 0 : 1],
            (unsigned long long)a[n == B_abort_with_payload ? 1 : 2], str ? gstr(str) : "");
       log_guest_frames(c.x()[29]);
+      // What it was doing when it stopped: the assertion names no call, and these do.
+      trap::dump_pid1_ring();
       log_crash_messages();
       proc::on_exit(6);
       _exit(134);

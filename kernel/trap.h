@@ -51,6 +51,9 @@ int32_t volume_dev(const char* host_path);
 int32_t volume_dev(int fd);
 
 const char* bsd_name(int num);
+
+// The last calls guest pid 1 made, in order, for a report when it stops (trap.cpp keeps them).
+void dump_pid1_ring();
 const char* mach_name(int num);
 
 }  // namespace idroid::trap

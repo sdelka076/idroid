@@ -1940,6 +1940,17 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
             if (!copyin_msg(buf, a.send_size, a.bits, a.local, a.id, &dropped, &deallocs) && dropped)
               destroy_msg(dropped);
           } else {
+            // The one shape of this that is not a dying name: destination 0 with no local port
+            // and no send-once right is MACH_PORT_NULL, which XNU answers MACH_SEND_INVALID_DEST
+            // for too -- but every boot has three or four of them, and a name that was never
+            // registered reads exactly the same as "no such name". Saying which ports the
+            // caller holds when it happens turns three lines into an answer.
+            if (!a.remote && !a.local && !((a.bits >> 8) & 0x1F)) {
+              char path[256] = "";
+              proc::path_of(g->tasks[g_task].pid, path, sizeof path);
+              ILOG(kMissing, "ikernel: pid %d (%s) sends to MACH_PORT_NULL, no local port (id %#x, %u bytes)",
+                   g->tasks[g_task].pid, path, a.id, a.send_size);
+            }
             ILOG(kMissing, "ikernel: pid %d send id %#x to %#x: invalid dest (%s, was port %u)",
                  g->tasks[g_task].pid, a.id, a.remote,
                  !de ? "no such name" : de->dead_urefs ? "dead name" : "no send right",
