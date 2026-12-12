@@ -755,20 +755,45 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
   pid_t hpid;
   {
     shm::Hold h(g->lock);
-    if (gpid <= 0) {
-      ILOG(kMissing, "kill to group %d", gpid);
-      // A group is one process in this kernel (each guest process is a host process with its
-      // own groups unset), so a program signalling its group -- abort() in a threaded daemon
-      // does -- signals its own threads.
-      if (sig != 0) {
-        const int e = deliver_signal(sig, 0);
-        if (e) return trap::Sys::fail(e);
+    if (gpid < -1) {
+      // kill(-N, sig): the process group of guest pid N. A group is one process here (each
+      // guest process is a host process with its own groups unset), so that is process N --
+      // and it is usually NOT the caller: launchd ends a job by killing the group it spawned,
+      // which the 17:24 boot shows plainly ("pid 67 (bluetoothd) exits ... kill to group -67").
+      // Every one of these was delivered to the *caller*, so launchd signalled itself; SIGTERM
+      // is not delivered as a self-signal (signals.cpp), so nothing happened -- and 2 ms after
+      // the last one, at 187.9 s, launchd asserted 0xf and the boot ended. 8 of the boot's
+      // group kills were of this kind, 6 of them of processes launchd was taking down.
+      int32_t target = -gpid;
+      Proc* t = by_pid(target);
+      if (!t) return trap::Sys::ok();  // the group is gone; nothing to signal
+      if (t->pid == self().pid) {
+        if (sig != 0) {
+          const int e = deliver_signal(sig, 0);
+          if (e) return trap::Sys::fail(e);
+        }
+        return trap::Sys::ok();
+      }
+      hpid = t->host_pid;
+      ILOG(kMissing, "kill to group -%d: pid %d (host %d), signal %d", target, target, hpid, sig);
+    } else if (gpid == 0 || gpid == -1) {
+      // kill(0, sig): the caller's own group, which is the caller: raise() and abort() in a
+      // threaded daemon come here, and the signal is delivered to it (signals.cpp).
+      // kill(-1, sig): every process but the caller -- not a thing to guess at.
+      if (gpid == 0) {
+        if (sig != 0) {
+          const int e = deliver_signal(sig, 0);
+          if (e) return trap::Sys::fail(e);
+        }
+      } else {
+        ILOG(kMissing, "kill(-1, %d): every process: not delivered", sig);
       }
       return trap::Sys::ok();
+    } else {
+      Proc* p = by_pid(gpid);
+      if (!p) return trap::Sys::fail(d::ESRCH_);
+      hpid = p->host_pid;
     }
-    Proc* p = by_pid(gpid);
-    if (!p) return trap::Sys::fail(d::ESRCH_);
-    hpid = p->host_pid;
   }
   if (sig == 0) return trap::Sys::ok();
   if (sig == SIGCONT) {
