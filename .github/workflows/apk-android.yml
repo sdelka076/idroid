@@ -121,7 +121,6 @@ jobs:
           cp build/gpu/host/lib/libreims_vgpu.so build/gpu-out/libreims_vgpu.so
           cp build/gpu/host/bin/record-device build/gpu-out/record-device
           # What these were built from, beside them, so the cache contents can be named.
-          scripts/gpu-prebuilt-hash.sh > build/gpu-out/hashes.txt
           cat build/gpu-out/hashes.txt
           sha256sum build/gpu-out/gpu-host build/gpu-out/reims-vgpu-compile \
                     build/gpu-out/libreims_vgpu.so build/gpu-out/record-device \
