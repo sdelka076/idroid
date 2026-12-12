@@ -25,6 +25,7 @@
 
 #include "arm64_compat.h"
 #include "kevent.h"
+#include "darwin.h"
 #include "loader.h"
 #include "log.h"
 #include "memobj.h"
@@ -683,9 +684,25 @@ bool emulate_pauth(ucontext_t* uc) {
       const uint64_t address = base + static_cast<uint64_t>(pauth.offset);
       uint64_t loaded = 0;
       if (!read_guest(address, &loaded, sizeof loaded)) {
-        // The load itself would have faulted. Report it as the guest's own fault rather than
-        // invent a value for a pointer that is not there.
-        return false;
+        // The load faulted. The guest must be told what actually happened: the address it
+        // read is not readable, which is a SIGSEGV at `address`, not a SIGILL at this
+        // instruction -- returning false here would report the instruction and bury the
+        // address, and a reader chasing an "illegal instruction" that the kernel itself
+        // decodes would be sent looking for the wrong bug.
+        //
+        // (This is the case powerd and containermanagerd hit at 3.3 s: the value in x9 is a
+        // pointer to a heap block their task has not mapped. The kernel can say the address;
+        // it cannot say why the program kept a pointer to memory it does not own.)
+        logf("ikernel: %s ldraa: the address %#llx is not readable in this task", g_exe_path,
+             (unsigned long long)address);
+        proc::path_of(proc::self_pid(), g_exe_path, sizeof g_exe_path);   // name the program
+        siginfo_t fault{};
+        fault.si_signo = SIGSEGV;
+        fault.si_code = SEGV_MAPERR;
+        fault.si_addr = reinterpret_cast<void*>(address);
+        crash_report(SIGSEGV, &fault, uc, "ldraa fault");
+        trap::guest_crashed(SIGSEGV);
+        return true;                           // never returns: guest_crashed exits
       }
       if (pauth.rd != 31) m.regs[pauth.rd] = loaded;
       // Rn = 31 is SP in this encoding, and writing x31 would write nothing.
@@ -904,6 +921,68 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       break;
   }
   trap::guest_crashed(sig);
+}
+
+// --- Guest signal delivery. ------------------------------------------------------------
+// What libpthread asks for is a signal in one of its own threads: abort() is
+// __pthread_kill(thread_self, SIGABRT), raise() the same for the calling thread. The kernel
+// answered "not implemented" and returned success, so the thread carried on after a failed
+// assert -- and the log then showed a daemon that stopped for no reason it had stated.
+//
+// A guest thread is a host thread with a ThreadHost block, and its guest id is the port it
+// holds in its TSD. So a signal aimed at a thread port is a signal aimed at a host thread,
+// and the host delivers it with tgkill: the same thing the real one does, with the guest's
+// own __crash_info left where libsystem_c wrote it.
+
+namespace {
+
+ThreadHost* live_find_guest_tid(int32_t guestTid) {
+  for (auto& slot : g_live) {
+    ThreadHost* th = slot.load(std::memory_order_acquire);
+    if (!th) continue;
+    if (__atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) == static_cast<uint32_t>(guestTid)) return th;
+  }
+  return nullptr;
+}
+
+// A thread a process-wide signal can be handed to: any live one of this host process.
+ThreadHost* live_any() {
+  for (auto& slot : g_live) {
+    ThreadHost* th = slot.load(std::memory_order_acquire);
+    if (th) return th;
+  }
+  return nullptr;
+}
+
+// SIGABRT is the only signal delivered, and it is delivered as the program's own death:
+// abort() never returns and no program installs a handler for it to continue.
+bool is_self_abort(int sig) {
+  return sig == SIGABRT;
+}
+
+}  // namespace
+
+int deliver_signal(int linuxSig, int32_t guestTid) {
+  if (!is_self_abort(linuxSig)) {
+    // Not delivered on purpose: with sigaction and sigprocmask recording nothing, this kernel
+    // cannot tell a signal the program would handle from one that should end it. Saying so is
+    // better than killing a daemon that expected to live.
+    ILOG(kMissing, "signal %d (guest thread %d): not delivered, only SIGABRT is", linuxSig, guestTid);
+    return 0;
+  }
+  ThreadHost* th = guestTid > 0 ? live_find_guest_tid(guestTid) : live_any();
+  if (!th) {
+    // The thread has already ended (the pthread_kill of a dying thread): nobody to signal.
+    ILOG(kMissing, "SIGABRT for guest thread %d: no such thread", guestTid);
+    return 0;
+  }
+  proc::path_of(proc::self_pid(), g_exe_path, sizeof g_exe_path);
+  ILOG(kTrap, "  SIGABRT delivered to guest thread %d (host tid %d) in %s", guestTid, th->host_tid,
+       g_exe_path);
+  // The thread's own handler runs where it stands. si_code > 0, so the report says the kernel
+  // delivered it and prints the message libsystem_c left in __crash_info.
+  if (syscall(SYS_tgkill, getpid(), th->host_tid, SIGABRT) != 0) return idroid::darwin::err(errno);
+  return 0;
 }
 
 void probe_add(uint64_t addr, int hits, int reg, int64_t off, int64_t off2) {

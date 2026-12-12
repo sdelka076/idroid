@@ -56,6 +56,18 @@ void thread_retire();
 void threads_retired_reset();  // in a forked child
 ThreadHost* current_thread();  // valid inside the signal handler
 
+// Guest signal delivery, for the one signal whose meaning does not depend on what the
+// program installed: SIGABRT. abort() is a program asking for its own death, and libpthread
+// sends it with __pthread_kill(thread_port, SIGABRT). Until now the kernel answered "not
+// implemented" and returned success, so the thread carried on after a failed assert while
+// libsystem_c's __crash_info (the message the assert wrote) never reached a reader.
+//
+// Nothing else is delivered: sigaction and sigprocmask here record nothing, so for any other
+// signal the kernel does not know whether the program wanted a handler or its death, and
+// guessing would turn an ignorable signal into a dead daemon.
+// 0 delivered, or a Darwin errno.
+int deliver_signal(int linuxSig, int32_t guestTid);   // guestTid 0: any thread
+
 // kill -PWR PID from outside: every thread of the process logs where its guest code is
 // (the program counter and the frames' return addresses; in a system call, the call's).
 // For a system that has stopped doing something: what each thread waits in.

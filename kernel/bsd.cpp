@@ -1276,9 +1276,17 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if ((n == B_sigprocmask || n == B___pthread_sigmask) && a[2]) memset(gp<uint8_t>(a[2]), 0, 4);
       return Sys::ok();
     case B_kill: return proc::kill(c, a);
-    case B___pthread_kill:
-      ILOG(kMissing, "%s(%llu, %llu)", bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1]);
+    case B___pthread_kill: {
+      // __pthread_kill(thread_port, sig): what abort(), raise() and pthread_kill() are built
+      // on. The argument is the thread's port, which is the guest id its ThreadHost is filed
+      // under. This answered "not implemented" with success, so libc++abi's abort() left its
+      // thread running after it had already written __crash_info -- the reason a daemon
+      // stopped was written down and never reached a reader.
+      const int sig = darwin_signal_to_linux(static_cast<int>(a[1]));
+      ILOG(kTrap, "  __pthread_kill(%llu, %d)", (unsigned long long)a[0], sig);
+      if (int e = deliver_signal(sig, static_cast<int32_t>(a[0]))) return Sys::fail(e);
       return Sys::ok();
+    }
 
     case B_shared_region_check_np:
       // -1 (DYLD_VM_END_MWL): dyld is done with map_with_linking_np.

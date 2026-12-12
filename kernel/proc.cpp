@@ -744,6 +744,10 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
     shm::Hold h(g->lock);
     if (gpid <= 0) {
       ILOG(kMissing, "kill to group %d", gpid);
+      // A group is one process in this kernel (each guest process is a host process with its
+      // own groups unset), so a program signalling its group -- abort() in a threaded daemon
+      // does -- signals its own threads.
+      if (sig && int e = deliver_signal(sig, 0)) return trap::Sys::fail(e);
       return trap::Sys::ok();
     }
     Proc* p = by_pid(gpid);
@@ -764,7 +768,10 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
     }
   }
   if (gpid == self().pid && sig != SIGKILL && sig != SIGSTOP && sig != SIGCONT) {
-    ILOG(kMissing, "kill(self, %d): guest signal delivery not implemented", static_cast<int>(a[1]));
+    // raise() and abort() land here. It used to answer "not implemented" and return success,
+    // so the thread went on after a failed assert and the log showed a daemon that vanished
+    // without saying why; the signal now reaches the thread that asked for it.
+    if (int e = deliver_signal(sig, 0)) return trap::Sys::fail(e);
     return trap::Sys::ok();
   }
   if (::kill(hpid, sig) != 0) return trap::Sys::fail(d::err(errno));
