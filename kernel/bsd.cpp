@@ -1282,7 +1282,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // under. This answered "not implemented" with success, so libc++abi's abort() left its
       // thread running after it had already written __crash_info -- the reason a daemon
       // stopped was written down and never reached a reader.
-      const int sig = darwin_signal_to_linux(static_cast<int>(a[1]));
+      const int sig = idroid::proc::darwin_signal_to_linux(static_cast<int>(a[1]));
       ILOG(kTrap, "  __pthread_kill(%llu, %d)", (unsigned long long)a[0], sig);
       if (int e = deliver_signal(sig, static_cast<int32_t>(a[0]))) return Sys::fail(e);
       return Sys::ok();
