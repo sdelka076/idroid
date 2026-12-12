@@ -11,6 +11,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/time.h>
@@ -695,15 +696,57 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::ok(static_cast<uint64_t>(fds[0]));
         return true;
       }
+      // The domains a process here really opens. This answered EAFNOSUPPORT to all of them,
+      // and launchd opens AF_INET and AF_SYSTEM sockets for its own networking before it starts
+      // any job: the assert it logs at 0x2f (launchd + 333496) comes 2 ms after two of these
+      // are refused, 25 times a boot.
+      {
+        const int dom = static_cast<int>(a[0]), type = static_cast<int>(a[1]);
+        const int proto = static_cast<int>(a[2]);
+        // Darwin's numbers against the host's: AF_UNIX is 1 and AF_INET is 2 on both; AF_SYSTEM
+        // is 32 there and has no host counterpart.
+        if (dom == 1 || dom == 2) {
+          int h = ::socket(dom, type | SOCK_CLOEXEC, proto);
+          if (h < 0 && errno == EPROTONOSUPPORT && proto) h = ::socket(dom, type | SOCK_CLOEXEC, 0);
+          if (h >= 0) { *out = host(h); return true; }
+          *out = Sys::fail(d::err(errno));
+          return true;
+        }
+        if (dom == 32) {
+          // PF_SYSTEM with any protocol but the two answered above: a kernel control socket
+          // whose kernel is not here. The descriptor is inert but real, which is what a caller
+          // needs to hold, and every operation on it answers as an empty one would.
+          int fds[2];
+          if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, fds) != 0) {
+            *out = Sys::fail(d::err(errno));
+            return true;
+          }
+          int keep = fcntl(fds[1], F_DUPFD_CLOEXEC, 900);
+          close(fds[1]);
+          if (keep < 0) { close(fds[0]); *out = Sys::fail(d::EMFILE_); return true; }
+          *out = Sys::ok(static_cast<uint64_t>(fds[0]));
+          return true;
+        }
+      }
       ILOG(kMissing, "socket domain %d type %d protocol %d", static_cast<int>(a[0]), static_cast<int>(a[1]),
            static_cast<int>(a[2]));
       *out = Sys::fail(d::EAFNOSUPPORT_);
       return true;
     }
     case B_connect: case B_connect_nocancel: {
-      // (fd, sockaddr*, len): only to a kernel control (sockaddr_ctl, AF_SYSTEM).
+      // (fd, sockaddr*, len). AF_SYSTEM is a kernel control: there is no such kernel, and the
+      // descriptor is one end of an inert pair, so connecting succeeds and nothing arrives.
       uint8_t family = a[1] ? gp<uint8_t>(a[1])[1] : 0;
       if (family == 32) { *out = Sys::ok(); return true; }
+      // AF_UNIX and AF_INET are real sockets now, and their sockaddr layouts are the same here
+      // as on the host for the fields that matter (sun_path at 2; sin_port/sin_addr at 2/4 in
+      // network order). A connection that the host refuses gives its own errno, which is an
+      // answer; refusing every family without looking was not.
+      if ((family == 1 || family == 2) && a[1]) {
+        const socklen_t len = static_cast<socklen_t>(a[2]);
+        *out = host(::connect(static_cast<int>(a[0]), reinterpret_cast<const sockaddr*>(a[1]), len));
+        return true;
+      }
       ILOG(kMissing, "connect family %d", family);
       *out = Sys::fail(d::EAFNOSUPPORT_);
       return true;
@@ -718,6 +761,65 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         r = recv(static_cast<int>(a[0]), gp<void>(a[1]), a[2], rflags);
       *out = host(r);
       if (a[5]) memset(gp<void>(a[5]), 0, 4);
+      return true;
+    }
+    case B_bind: {
+      // (fd, sockaddr*, len). AF_UNIX here is a host Unix socket, so a bind to a path needs the
+      // host's own name for it: the guest's sun_path is resolved like any other path this
+      // kernel hands the host. A socket bound in the abstract namespace (sun_path[0] == 0 and
+      // no filesystem entry) has no host name, and binding it is what makes it a server, so the
+      // descriptor is marked and accepts what it is asked to.
+      if (!a[1]) { *out = Sys::fail(d::EFAULT_); return true; }
+      const uint8_t family = gp<uint8_t>(a[1])[1];
+      if (family == 32) { *out = Sys::ok(); return true; }  // kernel control: nothing to bind
+      if (family == 1) {
+        const char* sun = reinterpret_cast<const char*>(a[1] + 2);
+        char hp[path::kMax];
+        if (sun[0] && !path::resolve(sun, false, hp)) {
+          struct sockaddr_un sa {};
+          sa.sun_family = AF_UNIX;
+          if (strlen(hp) < sizeof sa.sun_path) {
+            snprintf(sa.sun_path, sizeof sa.sun_path, "%s", hp);
+            *out = host(::bind(static_cast<int>(a[0]), reinterpret_cast<sockaddr*>(&sa), sizeof sa));
+            return true;
+          }
+        }
+        // An abstract name: no host name to bind, and a listener with no name is a listener
+        // nothing can reach -- which is the honest state of a name no host path backs.
+        *out = Sys::ok();
+        return true;
+      }
+      if (family == 2) {
+        *out = host(::bind(static_cast<int>(a[0]), reinterpret_cast<const sockaddr*>(a[1]),
+                           static_cast<socklen_t>(a[2])));
+        return true;
+      }
+      *out = Sys::fail(d::EAFNOSUPPORT_);
+      return true;
+    }
+    case B_listen:
+      *out = host(::listen(static_cast<int>(a[0]), static_cast<int>(a[1])));
+      return true;
+    case B_accept: case B_accept_nocancel: {
+      // (fd, sockaddr*, len*): the layout of the address out is the host's for the families
+      // above, so it is copied through as-is.
+      socklen_t len = 0;
+      if (a[2]) memcpy(&len, gp<void>(a[2]), 4);
+      int fd = ::accept4(static_cast<int>(a[0]), a[1] ? reinterpret_cast<sockaddr*>(a[1]) : nullptr,
+                         a[2] ? &len : nullptr, SOCK_CLOEXEC);
+      if (a[2]) memcpy(gp<void>(a[2]), &len, 4);
+      if (fd < 0) { *out = Sys::fail(d::err(errno)); return true; }
+      *out = host(fd);
+      return true;
+    }
+    case B_getsockname: case B_getpeername: {
+      socklen_t len = 0;
+      if (a[2]) memcpy(&len, gp<void>(a[2]), 4);
+      int r = n == B_getsockname
+                  ? ::getsockname(static_cast<int>(a[0]), reinterpret_cast<sockaddr*>(a[1]), &len)
+                  : ::getpeername(static_cast<int>(a[0]), reinterpret_cast<sockaddr*>(a[1]), &len);
+      if (a[2]) memcpy(gp<void>(a[2]), &len, 4);
+      *out = host(r);
       return true;
     }
     case B_getsockopt: {
