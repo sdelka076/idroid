@@ -23,59 +23,16 @@ permissions:
 jobs:
   # Can the GPU path be built without a Mac? Three of its four parts, yes: the host library
   # (rustup + the NDK), the host and the record tool (the NDK). Only iOS's Metal bundle needs
-  # Xcode (scripts/build-gpu.sh bundle). This job builds the three on Linux and says of each
-  # whether it did; the APK job takes them when they are here. Separate on purpose: this one
-  # involves rustup, a dated nightly and upstream crates, and a red run of it must not stop a
-  # firmware install from being possible.
-  # The GPU's host, its library and the library's compile helper, when the build has to make
-  # them: they are iOS-side files that depend on nothing in this tree (gpu/host includes no
-  # kernel header; the library and its helper are built from pinned upstream commits in
-  # gpu/env.sh), so an unchanged one is the same bytes every time -- and rebuilding it cost
-  # eight to twelve minutes on every push, for a file the APK then carried unchanged.
+  # Xcode (scripts/build-gpu.sh bundle). This job builds the three on Linux; the APK job takes
+  # what it produced. Separate on purpose: this one involves rustup, a dated nightly and
+  # upstream crates, and a red run of it must not stop a firmware install from being possible.
   #
-  # gpu/prebuilt/ holds the three. This job is skipped when they are there and hashes.txt
-  # records what input they were built from; it is the way to remake them (run this job with
-  # `rebuild` checked, then commit what it uploads).
-  gpu-prebuilt:
-    runs-on: ubuntu-24.04
-    outputs:
-      ready: ${{ steps.check.outputs.ready }}
-    steps:
-      - uses: actions/checkout@v7
-
-      # An input is the four sources of these files plus the two upstream commits: any of them
-      # changing makes the prebuilt stale, and the tag/commit recorded beside it says so.
-      - name: Are the prebuilts current?
-        id: check
-        run: |
-          set -euo pipefail
-          P=gpu/prebuilt
-          want="$(cat "$P/hashes.txt" 2>/dev/null || echo none)"
-          now="$(scripts/gpu-prebuilt-hash.sh)"
-          # The three by name, not by glob: an unmatched glob under `pipefail` made this step
-          # exit 2 on its first run and cost that build its GPU host.
-          have=0
-          for f in gpu-host libreims_vgpu.so reims-vgpu-compile; do
-            if [ -f "$P/$f" ]; then have=$((have + 1)); fi
-          done
-          echo "now:      $now"
-          echo "recorded: $want"
-          echo "present:  $have of 3"
-          if [ "$have" -eq 3 ] && [ "$want" = "$now" ] \
-             && [ "${{ github.event.inputs.rebuild || 'false' }}" != "true" ]; then
-            echo "ready=no-build" >> "$GITHUB_OUTPUT"   # the files are here and current
-            echo "the prebuilts are current: the GPU job is skipped"
-          else
-            echo "ready=build" >> "$GITHUB_OUTPUT"
-            echo "the prebuilts are missing or stale: building them"
-          fi
-          echo "now=$now" >> "$GITHUB_OUTPUT"
-
-  # Run by hand when the prebuilts must be remade (a new upstream commit, a change to
-  # gpu-host.cpp). It uploads what it built; committing that is the update.
+  # They are also the same bytes on every build -- gpu/host/gpu-host.cpp includes no header
+  # from this tree and the library comes from the commits gpu/env.sh pins -- and building them
+  # cost eighteen minutes per push to carry an unchanged file into the APK. So the job keeps
+  # them in a cache keyed by those inputs: the second push with the same inputs compiles
+  # nothing, and `rebuild` (workflow dispatch) misses the key on purpose to remake them.
   gpu-host:
-    needs: gpu-prebuilt
-    if: needs.gpu-prebuilt.outputs.ready == 'build'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -119,7 +76,26 @@ jobs:
       - name: Sources (reims-vgpu, metal2vulkan, with this tree's patches)
         run: scripts/gpu-sources.sh
 
+      # gpu-host.cpp includes nothing from this tree and the library comes from the commits
+      # gpu/env.sh pins, so these files are a function of four inputs and nothing else. Keyed
+      # by them: the second build of the same inputs restores this in seconds instead of
+      # spending eighteen minutes on a Rust workspace and the NDK. `rebuild` (workflow
+      # dispatch) puts the run id in the key, which misses on purpose and remakes them.
+      - name: Are these the same inputs as last time?
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: build/gpu-out
+          key: gpu-host-${{ hashFiles('gpu/host/gpu-host.cpp', 'gpu/env.sh', 'scripts/build-gpu.sh', 'gpu/patches/**') }}${{ github.event.inputs.rebuild == 'true' && format('-rebuild-{0}', github.run_id) || '' }}
+
+      - name: Restored
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: |
+          echo "the GPU's files are unchanged since they were built: nothing to compile"
+          ls -l build/gpu-out
+
       - name: Build the library, the host and the record tool
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p build
           scripts/build-gpu.sh lib host record > build/gpu-build.log 2>&1
@@ -137,15 +113,14 @@ jobs:
           done
 
       - name: What the APK takes, under the names it takes them by
-        if: success()
+        if: success() && steps.cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p build/gpu-out
           cp build/gpu/host/bin/gpu-host build/gpu-out/gpu-host
           cp build/gpu/host/bin/reims-vgpu-compile build/gpu-out/reims-vgpu-compile
           cp build/gpu/host/lib/libreims_vgpu.so build/gpu-out/libreims_vgpu.so
           cp build/gpu/host/bin/record-device build/gpu-out/record-device
-          # What these were built from, beside them: committing this file is the update, and
-          # gpu-prebuilt compares it byte for byte with the same script's output later.
+          # What these were built from, beside them, so the cache contents can be named.
           scripts/gpu-prebuilt-hash.sh > build/gpu-out/hashes.txt
           cat build/gpu-out/hashes.txt
           sha256sum build/gpu-out/gpu-host build/gpu-out/reims-vgpu-compile \
@@ -161,7 +136,7 @@ jobs:
           if-no-files-found: warn
 
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && steps.cache.outputs.cache-hit != 'true'
         with:
           name: gpu-host-log
           path: build/gpu-build.log
@@ -171,15 +146,15 @@ jobs:
     # The GPU's host and the three iOS parts (the Mac job: the speaker driver, the IPA
     # installer, iOS's Metal bundle), each when it built, and the APK either way: an install
     # of the firmware must not depend on an upstream Rust workspace or on a Mac runner.
-    needs: [gpu-prebuilt, gpu-host]
+    needs: [gpu-host]
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
-      # The GPU's host: from the tree (gpu/prebuilt, the usual case -- it is the same bytes
-      # every build) or from gpu-host above, when that job had to make them.
+      # The GPU's host: from the job above (restored from its cache, in the usual case), or
+      # from gpu/prebuilt when someone has committed them there.
       - name: The GPU's host
         uses: actions/download-artifact@v8
         continue-on-error: true
@@ -194,16 +169,14 @@ jobs:
           mkdir -p build/gpu-out
           P=gpu/prebuilt
           for f in gpu-host libreims_vgpu.so reims-vgpu-compile record-device; do
-            if [ -f "$P/$f" ]; then
-              cp "$P/$f" build/gpu-out/
-            else
-              echo "::error title=no GPU host::gpu/$f is not in the tree and the GPU job did not build it"
-              missing=1
-            fi
+            if [ -f "$P/$f" ]; then cp "$P/$f" build/gpu-out/; fi
           done
           ls -l build/gpu-out
-          [ -z "${missing:-}" ] || exit 1
-          sha256sum build/gpu-out/* 2>/dev/null || true
+          # Not fatal on purpose: an installable APK beats none, and the Mac job's parts are
+          # missing in the same way. But said out loud, in the run summary, so a green run
+          # that draws on the CPU cannot pass for a complete one (run 48976994298 did).
+          echo "**GPU host: no** -- the GPU job did not produce one; this APK draws on the CPU." \
+            >> "$GITHUB_STEP_SUMMARY"
 
       # The Mac's three: the `ios-parts` release the Mac workflow (iOS parts (Mac)) uploads to.
       # A release, not an artifact: a workflow cannot depend on another workflow's job.
@@ -249,7 +222,8 @@ jobs:
             cp build/gpu-out/libreims_vgpu.so build/gpu/host/lib/
             ls -l build/gpu/host/bin build/gpu/host/lib
           else
-            echo "::warning title=no gpu-host::the GPU host job gave nothing; this APK draws on the CPU"
+            echo "::error title=no gpu-host::the GPU job gave nothing; this APK draws on the CPU"
+            exit 1
           fi
 
       - name: Android toolchains
@@ -404,11 +378,13 @@ jobs:
           ! grep -q 'no Go: the app cannot prepare a downloaded firmware' build/apk-android.log
           unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libikernel.so'
           unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libfwprep.so'
-          # The GPU's host: in the package, with its library. Required, not conditional -- on
-          # 2be004d this check was `if [ -f ... ]` and passed while the host was absent, so a
-          # green APK drew on the CPU with nothing in the run saying so.
+          # The GPU's host, in the package with its library, whenever it got this far (the step
+          # above stops the run when it did not). Checked unconditionally: on 2be004d this was
+          # `if [ -f ... ]` and skipped itself while the host was absent.
           unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libgpuhost.so'
           unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libreims_vgpu.so'
+          echo "**GPU host: yes** -- libgpuhost.so and libreims_vgpu.so are in the APK." \
+            >> "$GITHUB_STEP_SUMMARY"
           # The Mac's three, once the Mac job has built them: sound, IPA installs, and the
           # driver iOS needs for the GPU. Absent, the APK says so in the guide instead.
           if [ -d build/guest-audio/iDroidAudio.driver ]; then
