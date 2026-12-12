@@ -339,6 +339,52 @@ index 066945f6a9e8d94b8bf63a2e3608f190c9acba74..b2b179eaa2bcff018fbca5111c4e7eb9
          }
          if let Some(zeros) = zeros.filter(|_| !copies.is_empty()) {
              device.cmd_copy_buffer(command, zeros, buffer, &copies);
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -570,6 +570,27 @@
+         }
+     };
+ }
++
++/// The features the floor asks for and the runtime can do without: a device that does not
++/// report one is still a device.
++///
++/// Each is here because nothing in the runtime reads it before using what it guards -- these
++/// name Metal capabilities that the translator emits only for the shaders that use them, and a
++/// device without one draws those shaders differently rather than refusing to start. Where a
++/// device does report them nothing changes: the loop above still enables them.
++///
++/// This is what a phone below the floor needs. A driver can report Vulkan 1.3 and all four
++/// device extensions and still lack features of the 2022 roadmap, which is what Mali-G57 MC2
++/// does -- the four below are exactly what it reported missing.
++pub(crate) const TOLERATED: &[(&str, &str)] = &[
++    ("VkPhysicalDeviceFeatures", "shaderClipDistance"),
++    (
++        "VkPhysicalDeviceFeatures",
++        "shaderTessellationAndGeometryPointSize",
++    ),
++    ("VkPhysicalDeviceVulkan12Features", "shaderOutputLayer"),
++    ("VkPhysicalDeviceRobustness2FeaturesEXT", "robustImageAccess2"),
++];
+ 
+ /// The features the runtime requires.
+ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -1497,6 +1518,14 @@
+     for feature in REQUIRED.iter().chain(portability) {
+         if *(feature.field)(&mut reported) == vk::TRUE {
+             *(feature.field)(&mut features) = vk::TRUE;
++        } else if TOLERATED
++            .iter()
++            .any(|(structure, member)| *structure == feature.structure && *member == feature.member)
++        {
++            // The device does not report it, and the runtime can do without it: the bit stays
++            // clear, so device creation does not ask for a feature the driver lacks (which
++            // Vulkan answers as VK_ERROR_FEATURE_NOT_PRESENT), and the runtime takes the path
++            // it already has for a device without it. See TOLERATED.
+         } else {
+             missing.push(Missing::Feature {
+                 structure: feature.structure,
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
 index e9d61d2ac604e26ceab20e83f8e39c050ff4c751..cc2e03c2d1bd84b81f4189fa952cc326f228bd33 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
@@ -452,6 +498,127 @@ index 66108619bb8535f99482214ce4087aab59bd03ca..4e6038dd23655a1837c1c361910655fb
          })
      }
  
+diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
+--- a/crates/metal2vulkan-runtime/src/tests/floor.rs
++++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
+@@ -12,6 +12,7 @@
+     INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS, OPTIONAL,
+     OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS, PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK,
+     PORTABILITY, PORTABILITY_STATED, PRIVATE_MEMORY, QUAD_CONTROL, REQUIRED, RING_MEMORY,
++    TOLERATED,
+     SHARED_MEMORY, STEP_RATES, TIMESTAMP_BITS, TIME_DOMAINS, VERSION,
+ };
+ use ash::vk;
+@@ -476,6 +477,61 @@
+     );
+ }
+ 
++
++/// A device that reports everything the floor asks and none of the features the runtime can do
++/// without is still a device: the floor names nothing of them. This is what an Android GPU below
++/// the 2022 roadmap is -- the Mali-G57 MC2 among them, whose four missing features are exactly
++/// the four in `TOLERATED`.
++#[test]
++fn a_device_without_the_tolerated_features_is_a_device() {
++    type Clear = fn(&mut Features);
++    let cases: [(Clear, &str); 4] = [
++        (
++            |f| f.robustness2.robust_image_access2 = vk::FALSE,
++            "robustImageAccess2",
++        ),
++        (
++            |f| f.core.shader_clip_distance = vk::FALSE,
++            "shaderClipDistance",
++        ),
++        (
++            |f| f.core.shader_tessellation_and_geometry_point_size = vk::FALSE,
++            "shaderTessellationAndGeometryPointSize",
++        ),
++        (
++            |f| f.vulkan12.shader_output_layer = vk::FALSE,
++            "shaderOutputLayer",
++        ),
++    ];
++    assert_eq!(
++        cases.len(),
++        TOLERATED.len(),
++        "a tolerated feature has no case"
++    );
++    for (clear, name) in cases {
++        let mut device = at_the_floor();
++        clear(&mut device.features);
++        // A device without it is a device: nothing of it is named as missing.
++        let capabilities = match crate::floor::decide(&device) {
++            Ok(capabilities) => capabilities,
++            Err(below) => panic!("{name} still below the floor: {below:?}"),
++        };
++        // And the bit is left clear: asking a driver for a feature it does not report is
++        // VK_ERROR_FEATURE_NOT_PRESENT at device creation.
++        let mut reported = capabilities.features;
++        let bit = match name {
++            "robustImageAccess2" => &mut reported.robustness2.robust_image_access2,
++            "shaderClipDistance" => &mut reported.core.shader_clip_distance,
++            "shaderTessellationAndGeometryPointSize" => {
++                &mut reported.core.shader_tessellation_and_geometry_point_size
++            }
++            "shaderOutputLayer" => &mut reported.vulkan12.shader_output_layer,
++            other => panic!("no field for {other}"),
++        };
++        assert_eq!(*bit, vk::FALSE, "{name} was asked of a device without it");
++    }
++}
++
+ #[test]
+ fn each_missing_feature_is_named() {
+     const V11: &str = "VkPhysicalDeviceVulkan11Features";
+@@ -484,7 +540,7 @@
+     const CORE: &str = "VkPhysicalDeviceFeatures";
+     const ROBUSTNESS2: &str = "VkPhysicalDeviceRobustness2FeaturesEXT";
+     type Clear = fn(&mut Features);
+-    let cases: [(Clear, Missing); 67] = [
++    let cases: [(Clear, Missing); 63] = [
+         (
+             |f| f.vulkan12.buffer_device_address = vk::FALSE,
+             feature(V12, "bufferDeviceAddress"),
+@@ -706,10 +762,6 @@
+             feature(ROBUSTNESS2, "nullDescriptor"),
+         ),
+         (
+-            |f| f.robustness2.robust_image_access2 = vk::FALSE,
+-            feature(ROBUSTNESS2, "robustImageAccess2"),
+-        ),
+-        (
+             |f| f.core.sampler_anisotropy = vk::FALSE,
+             feature(CORE, "samplerAnisotropy"),
+         ),
+@@ -745,18 +797,6 @@
+         (
+             |f| f.core.depth_clamp = vk::FALSE,
+             feature(CORE, "depthClamp"),
+-        ),
+-        (
+-            |f| f.core.shader_clip_distance = vk::FALSE,
+-            feature(CORE, "shaderClipDistance"),
+-        ),
+-        (
+-            |f| f.core.shader_tessellation_and_geometry_point_size = vk::FALSE,
+-            feature(CORE, "shaderTessellationAndGeometryPointSize"),
+-        ),
+-        (
+-            |f| f.vulkan12.shader_output_layer = vk::FALSE,
+-            feature(V12, "shaderOutputLayer"),
+         ),
+         (
+             |f| f.core.multi_viewport = vk::FALSE,
+@@ -780,7 +820,7 @@
+     ];
+     assert_eq!(
+         cases.len(),
+-        REQUIRED.len(),
++        REQUIRED.len() - TOLERATED.len(),
+         "a required feature has no case"
+     );
+     for (clear, expected) in cases {
 diff --git a/crates/metal2vulkan-runtime/src/tests/memory.rs b/crates/metal2vulkan-runtime/src/tests/memory.rs
 index d6945d81aca42b5bf05a4bca3d55ba9625e6efe9..463562a6ee7c7cd1eac198593ee87201d3203667 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memory.rs

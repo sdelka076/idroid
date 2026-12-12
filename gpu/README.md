@@ -47,8 +47,14 @@ Work on them there; `scripts/gpu-sources.sh save` writes the changes back to
 Besides what the top-level README lists:
 
 - a device whose Vulkan driver metal2vulkan's runtime accepts (it checks a floor of
-  features as it starts). Tested on one phone: Adreno 840 (Qualcomm's driver, Vulkan
-  1.4.295), Android 16;
+  features as it starts). Tested on: Adreno 840 (Qualcomm's driver, Vulkan 1.4.295),
+  Android 16; and Mali-G57 MC2 (Arm's, Android 17), which reports Vulkan 1.3 and the
+  four device extensions but not four features of the 2022 roadmap --
+  `shaderClipDistance`, `shaderTessellationAndGeometryPointSize`, `shaderOutputLayer`
+  and `robustness2.robustImageAccess2`. Those four are in the patch's `TOLERATED` list
+  (`metal2vulkan.patch`, `src/floor.rs`): the floor does not name them missing, device
+  creation does not ask for them, and the runtime takes the path it already has for a
+  device without them. Everything else in the floor is still required;
 - [rustup](https://rustup.rs). The reims-vgpu working copy names its toolchain (a dated
   nightly, installed on first use); that toolchain needs the Android target:
   `rustup target add aarch64-linux-android` run inside `work/src/reims-vgpu`.
