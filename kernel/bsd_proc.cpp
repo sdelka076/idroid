@@ -136,6 +136,34 @@ Sys proc_info(Ctx&, const uint64_t* a) {
           memcpy(b + 8, &rsz, 8);
           return copy_out(buf, cap, b, sizeof b);
         }
+        // PROC_PIDTASKALLINFO (5): the task info and the bsd info in one reply, 232 bytes. launchd
+        // asks for it about every job it takes down, and the kernel answered ENOTSUP, which it
+        // reports as its own warning:
+        //     <Warning>: failed to query memory status priority for PID 38:
+        //                Operation not supported (45)
+        // -- and in the boot that ended at 156 s, 2 ms before the abort, the same warning for the
+        // same pid 38, immediately after 0x3 at launchd + 293884. Eight of them in that boot.
+        case 5: {
+          uint8_t b[232] = {};
+          uint64_t vsz = 1ull << 32, rsz = 64ull << 20;
+          memcpy(b, &vsz, 8);
+          memcpy(b + 8, &rsz, 8);
+          // proc_taskallinfo: pbi (a uint32 of size, then padding), then proc_bsdinfo (136 bytes)
+          // and proc_taskinfo (96) as the flavors above lay them out. No header of theirs is
+          // included here, so the offset is one word plus the padding the kernel's own struct has.
+          const size_t bsd_at = 8;
+          uint32_t v[12] = {0x10 /*LP64*/, 2 /*SRUN*/, 0, static_cast<uint32_t>(pid),
+                            static_cast<uint32_t>(target_ppid), cr.euid, cr.egid, cr.ruid, cr.rgid,
+                            cr.svuid, cr.svgid};
+          memcpy(b + bsd_at, v, 48);
+          strncpy(reinterpret_cast<char*>(b + bsd_at + 48), exe_name(target_path), 16);
+          strncpy(reinterpret_cast<char*>(b + bsd_at + 64), exe_name(target_path), 32);
+          uint32_t pgid = static_cast<uint32_t>(pid);
+          memcpy(b + bsd_at + 100, &pgid, 4);
+          uint64_t start = static_cast<uint64_t>(g_start);
+          memcpy(b + bsd_at + 120, &start, 8);
+          return copy_out(buf, cap, b, sizeof b);
+        }
         case 30: {  // PROC_PIDPLATFORMINFO: the platform the binary was built for
           uint32_t platform = 2;  // PLATFORM_IOS
           return copy_out(buf, cap, &platform, 4);

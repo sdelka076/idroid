@@ -152,6 +152,16 @@ void dispatch(ucontext_t* uc) {
   if (pid1) {
     Rec& rec = pid1_ring().recs[slot];
     rec.err = r.err; rec.result = r.v0;
+    // The calls pid 1 was refused, with all their arguments in the log as they happen: the ring
+    // below is printed only when it aborts, and by then twenty calls have pushed the ones that
+    // matter out of it. "Operation not supported (45)" in launchd's own log names no call; this
+    // names the call and its arguments, which is the difference between a warning and a lead.
+    if (r.err) {
+      logf("ikernel: pid 1 %s(%#llx, %#llx, %#llx, %#llx, %#llx, %#llx) -> errno %d",
+           bsd_name(n) ? bsd_name(n) : "(no name)", (unsigned long long)a[0], (unsigned long long)a[1],
+           (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)a[4],
+           (unsigned long long)a[5], r.err);
+    }
   }
   ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,
        bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],

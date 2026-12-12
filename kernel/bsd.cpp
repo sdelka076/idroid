@@ -162,6 +162,11 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   int fd = open(host_path, lflags, narrow ? (want | 0600) : want);
   if (fd >= 0 && narrow) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
+  if (fd >= 0 && proc::self_pid() == 1)
+    // The files launchd reads: before the assertion at launchd + 333176 it opens one, reads 2,717
+    // bytes of it and closes it, and nothing in the log named the file. Its own log does not name
+    // it either. The ring's open_nocancel shows a pointer, and a pointer names nothing.
+    logf("ikernel: pid 1 opens %s (flags %#x) -> fd %d", host_path, dflags, fd);
   if (fd < 0 && proc::self_pid() == 1)
     // The failing open of pid 1, with the name it asked for: the ring in trap.cpp records the
     // number it got back, not the path, and "open -> errno 0xd" names nothing.
