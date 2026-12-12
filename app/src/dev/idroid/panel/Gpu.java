@@ -92,7 +92,11 @@ final class Gpu {
             p.destroy();
             Log.w(TAG, "the GPU's host did not start (files/gpu-host.log): drawing on the CPU");
             PanelView.console.note("gpu-host did not start (files/gpu-host.log): drawing on the CPU");
-            noteWhy(log);
+            // The whole log, not the last four lines: the reason the host gives up is its first
+            // line and everything after it, and a screen the user can copy is the only copy of
+            // this file that reaches anyone -- it lives in the app's private directory, which a
+            // phone with no root and no debugger cannot open.
+            sayAll(log);
         } catch (IOException | InterruptedException e) {
             Log.w(TAG, "no GPU's host: drawing on the CPU", e);
             PanelView.console.note("gpu-host did not start: " + e);
@@ -129,6 +133,10 @@ final class Gpu {
                 Thread.sleep(100);
             }
             Log.w(TAG, "the GPU's host did not start (files/gpu-probe.log)");
+            // Said into the console as well, which is the copy a user can send: the probe's log
+            // sits in the app's private directory and explains, in the host's own words, which
+            // of its first checks refused this phone's GPU.
+            sayAll(log);
             return says(log, "listening on") ? Probe.YES : Probe.REFUSED;
         } catch (IOException | InterruptedException e) {
             Log.w(TAG, "the GPU's host did not start", e);
@@ -173,6 +181,17 @@ final class Gpu {
      * library refusing the device, the display's relay, a missing library) and a user reading a
      * screen has no files/gpu-host.log to open.
      */
+    /** Every line the host wrote, each as its own line of the console. */
+    private static void sayAll(File log) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.InputStreamReader(new java.io.FileInputStream(log), "UTF-8"))) {
+            for (String line = r.readLine(); line != null; line = r.readLine())
+                if (!line.trim().isEmpty()) PanelView.console.note("gpu-host: " + line.trim());
+        } catch (IOException | SecurityException e) {
+            // No log to read: the console already says the host did not start.
+        }
+    }
+
     private static void noteWhy(File log) {
         try (RandomAccessFile r = new RandomAccessFile(log, "r")) {
             byte[] b = new byte[(int) Math.min(r.length(), 4096)];
