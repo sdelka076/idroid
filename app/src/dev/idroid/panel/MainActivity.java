@@ -56,6 +56,16 @@ public final class MainActivity extends Activity {
 
     /** One log file and one count for this app process, however many times the activity is made. */
     private static java.io.File runLog;
+
+    /**
+     * Whether this process's log file has been opened and headed. It is opened in onCreate
+     * (the console has to read the file from the activity's first line), but the heading of a
+     * boot belongs to the boot: an activity made again -- out of the app and back in, a rotation
+     * -- is the same boot, and writing "iDroid log: boot" a second time into the same file put
+     * two headings at the top of the 14:27 boot's log. The heading is written once, when the
+     * file is made.
+     */
+    private static boolean logHeading;
     
 
     /** What is over the panel when the picture is not there, and on request (PanelView). */
@@ -63,7 +73,8 @@ public final class MainActivity extends Activity {
         PanelView.console.reset(fwprepLogPath());
         // The same lines in a file a person can reach: the app's own directory is closed to
         // every file manager and to a cable (Android). Its path is the first line below.
-        java.io.File log = ConsoleLog.LogFile.startAt(logFile(), "boot");
+        java.io.File log = ConsoleLog.LogFile.startAt(logFile(), logHeading ? null : "boot");
+        logHeading = true;
         PanelView.console.note("Android " + android.os.Build.VERSION.RELEASE + " · " + android.os.Build.MANUFACTURER
                 + " " + android.os.Build.MODEL);
         PanelView.console.note(log != null

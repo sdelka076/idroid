@@ -214,6 +214,12 @@ final class ConsoleLog {
          * the caller's: this class knows nothing of Android, so that the host's test (which
          * has no Android) compiles and runs it. MainActivity picks the directory.
          */
+        /**
+         * `why` names a heading ("boot"); null opens the file without one, for the same file
+         * opened a second time by the same app process. The clock is this run's: the lines it
+         * stamps are the ones a reader times, and they start at this call whichever way it is
+         * made (a second heading said 0.0 s again, on a boot 100 s old).
+         */
         static synchronized java.io.File startAt(java.io.File to, String why) {
             // The same file, still open, is this run's: an activity made again must not cut
             // one boot's log in two, and must not start its clock again.
@@ -223,7 +229,7 @@ final class ConsoleLog {
             file = to;
             try {
                 writer = new java.io.OutputStreamWriter(new java.io.FileOutputStream(file, false), "UTF-8");
-                writer.write("# iDroid log: " + why + "\n# " + new java.util.Date() + "\n");
+                if (why != null) writer.write("# iDroid log: " + why + "\n# " + new java.util.Date() + "\n");
                 writer.flush();
             } catch (java.io.IOException e) {
                 writer = null;

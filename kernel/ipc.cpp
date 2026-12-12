@@ -580,7 +580,10 @@ void kill_port(uint32_t id, bool wake_self) {
   Port& p = g->ports[id];
   if (!p.used || !p.alive) return;
   if (p.owner_task >= 0) owner_unlink(id);
-  if (log_on(Log::kMissing) && p.srights > 1 && !p.pd_notify && p.recv_task >= 0) {
+  // kIpc, not kMissing: this is bookkeeping of the port table, and a boot that ends writes
+  // 5,081 of them (34.6% of the 14,677 lines of the 14:27 boot) while launchd tears the
+  // system down. It was left on kMissing by the commit that moved its three siblings.
+  if (log_on(Log::kIpc) && p.srights > 1 && !p.pd_notify && p.recv_task >= 0) {
     logf("ikernel: port %u dies with %d send rights (receiver pid %d)", id, p.srights,
          g->tasks[p.recv_task].pid);
     if (p.srights > 20) {

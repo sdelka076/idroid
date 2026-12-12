@@ -464,10 +464,23 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       memcpy(&type, act, 4);
       memcpy(&port, act + 8, 4);
       memcpy(&which, act + 20, 4);
+      // PSPA_IMP_WATCHPORTS (3) is the only other type launchd uses -- 396 of the 467 actions
+      // of the 14:27 boot, each logged as "not implemented". In XNU it binds a turnstile
+      // watchport so the child's first thread inherits the parent's boost priority; it hands
+      // the child no right and nothing here waits on it. Accepted, not logged as a gap.
+      if (type == 3) continue;
       ILOG(kLoad, "posix_spawn %s: port action type %d port %#x which %d", gpath, type, port, which);
-      if (type == 0) ipc::special_port_set(slot, which, port);          // PSPA_SPECIAL
-      else if (type == 4) ipc::registered_set(slot, which, port);       // PSPA_REGISTERED_PORTS
+      // The result matters: the port the child is handed as its TASK_BOOTSTRAP_PORT is this
+      // action, and a launchd child that gets none says so and dies ("Configuration error:
+      // Invalid bootstrap port", xpcproxy's own words at 158.7 s of the 14:27 boot). Naming
+      // the error here is what tells that apart from a child that got one and rejected it.
+      int set_err = 0;
+      if (type == 0) set_err = ipc::special_port_set(slot, which, port);   // PSPA_SPECIAL
+      else if (type == 4) set_err = ipc::registered_set(slot, which, port);  // PSPA_REGISTERED_PORTS
       else ILOG(kMissing, "posix_spawn port action type %d", type);
+      if (set_err && (type == 0 || type == 4))
+        logf("posix_spawn %s: port action type %d which %d port %#x: not set (errno %d)", gpath, type,
+             which, port, set_err);
     }
   }
 
