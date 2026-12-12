@@ -1888,8 +1888,12 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
   memcpy(&id, msg + 20, 4);
   uint32_t dest_id;
   uint8_t right;
-  if (!copyin(dest_name, dest_disposition, &dest_id, &right) || !dest_id || dest_id == kDead)
+  if (!copyin(dest_name, dest_disposition, &dest_id, &right) || !dest_id)
     return MACH_SEND_INVALID_DEST;
+  // MACH_SEND_TO_DEAD_NAME: the port died while the caller still held a name for it. The send
+  // SUCCEEDS and the message is delivered nowhere (XNU's ipc_kmsg_send never queues it). This
+  // used to answer MACH_SEND_INVALID_DEST, which XNU never does for this case.
+  if (dest_id == kDead) return MACH_MSG_SUCCESS;
   Msg* m;
   uint64_t r = copyin_msg(msg, size, bits & ~0x1F1Fu, 0, id, &m);
   if (r) return r;
@@ -1919,11 +1923,26 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
         uint8_t right;
         if (!copyin(a.remote, remote_disp, &dest_id, &right) || !dest_id || dest_id == kDead) {
           Entry* de = entry(a.remote);
-          ILOG(kMissing, "ikernel: pid %d send id %#x to %#x: invalid dest (%s, was port %u)",
-               g->tasks[g_task].pid, a.id, a.remote,
-               !de ? "no such name" : de->dead_urefs ? "dead name" : "no send right",
-               de ? de->was_port : 0);
-          send_err = MACH_SEND_INVALID_DEST;
+          const bool went_nowhere = de && de->dead_urefs && dest_id == kDead;
+          if (went_nowhere) {
+            // A dead name, not a failed lookup: copyin() said so by answering kDead. The send
+            // succeeds with no delivery (XNU's MACH_SEND_TO_DEAD_NAME); it used to answer
+            // MACH_SEND_INVALID_DEST here, and launchd -- 102 of the 183 such lines in the boot
+            // that died -- then failed its own assertion 211 s in.
+            ILOG(kMissing, "ikernel: pid %d send id %#x to a dead name %#x (port %u): delivered nowhere, as XNU does",
+                 g->tasks[g_task].pid, a.id, a.remote, de->was_port);
+            // The rights inside it are still the caller's: read it so a MOVE_* is consumed
+            // once, then drop it.
+            Msg* dropped = nullptr;
+            if (!copyin_msg(buf, a.send_size, a.bits, a.local, a.id, &dropped, &deallocs) && dropped)
+              destroy_msg(dropped);
+          } else {
+            ILOG(kMissing, "ikernel: pid %d send id %#x to %#x: invalid dest (%s, was port %u)",
+                 g->tasks[g_task].pid, a.id, a.remote,
+                 !de ? "no such name" : de->dead_urefs ? "dead name" : "no send right",
+                 de ? de->was_port : 0);
+            send_err = MACH_SEND_INVALID_DEST;
+          }
         } else {
           Msg* m;
           send_err = copyin_msg(buf, a.send_size, a.bits, a.local, a.id, &m, &deallocs);
