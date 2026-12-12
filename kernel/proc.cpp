@@ -747,7 +747,10 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
       // A group is one process in this kernel (each guest process is a host process with its
       // own groups unset), so a program signalling its group -- abort() in a threaded daemon
       // does -- signals its own threads.
-      if (sig && int e = deliver_signal(sig, 0)) return trap::Sys::fail(e);
+      if (sig != 0) {
+        const int e = deliver_signal(sig, 0);
+        if (e) return trap::Sys::fail(e);
+      }
       return trap::Sys::ok();
     }
     Proc* p = by_pid(gpid);
