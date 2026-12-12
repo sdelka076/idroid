@@ -49,6 +49,14 @@ CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1
 # host, its library and the library's compile helper, programs named as libraries like
 # ikernel, without their debug information; and iOS's side, the Metal bundle, as assets
 # the app puts into the root (app/src/.../Gpu.java).
+# Which build this is, in a file the app reads and writes into its log: an install that was
+# not replaced looks exactly like one that was, and the difference decides whether a report
+# describes the code it claims to (a boot at 22:03 was read as this build's, and it was the
+# previous one's -- the APK had finished 86 seconds after it started).
+mkdir -p "$O/assets"
+printf '%s\n' "${IDROID_BUILD:-unknown}" > "$O/assets/build.txt"
+(cd "$O" && zip -q base.apk assets/build.txt)
+
 if [ "$has_gpu_host" = true ]; then
   STRIP="$(dirname "$CC")/llvm-strip"
   "$STRIP" -o "$O/lib/arm64-v8a/libgpuhost.so" build/gpu/host/bin/gpu-host

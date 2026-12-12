@@ -72,6 +72,25 @@ final class Components {
         return out;
     }
 
+    /**
+     * Which build this is, as `scripts/build-apk.sh` writes it into the package
+     * (`assets/build.txt`): the commit the APK was built from. An install that was not replaced
+     * looks exactly like one that was, and that difference decides whether a report describes the
+     * code it claims to -- a boot was read as a build's when the APK had finished 86 seconds
+     * after it started, so the report was of the previous build's code.
+     */
+    static String build(Context c) {
+        try (java.io.InputStream in = c.getAssets().open("build.txt");
+             java.io.BufferedReader r = new java.io.BufferedReader(
+                     new java.io.InputStreamReader(in, "UTF-8"))) {
+            String line = r.readLine();
+            return line == null || line.trim().isEmpty() ? "unknown" : line.trim();
+        } catch (java.io.IOException e) {
+            // A package from before build.txt: nothing to say, and nothing that breaks.
+            return "unknown";
+        }
+    }
+
     /** The certificate an APK is signed with: what decides whether it installs over another. */
     static final class Signature {
         final String sha256;   // uppercase hex, as apksigner prints it

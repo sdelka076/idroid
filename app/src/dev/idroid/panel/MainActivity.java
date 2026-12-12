@@ -84,6 +84,7 @@ public final class MainActivity extends Activity {
             if (!part.present) PanelView.console.note("this build has no " + part.name + ": " + part.detail);
         Components.Signature sig = Components.signature(this);
         if (sig != null) PanelView.console.note("signed " + sig.sha256.substring(0, 16).toLowerCase(java.util.Locale.ROOT));
+        PanelView.console.note("build " + Components.build(this));
         final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
         h.post(new Runnable() {
             @Override
