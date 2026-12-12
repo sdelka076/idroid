@@ -1478,6 +1478,27 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       logf("ikernel: %s (pid %d %s) namespace %llu code %#llx: %s", bsd_name(n), proc::self_pid(), g_exe_path,
            (unsigned long long)a[n == B_abort_with_payload ? 0 : 1],
            (unsigned long long)a[n == B_abort_with_payload ? 1 : 2], str ? gstr(str) : "");
+      // The payload is where the caller puts what it was doing -- launchd's own assertion always
+      // passes none, but the reason string is not the only thing it can say. Print whatever bytes
+      // it pointed at, because a crash that names nothing is a crash that costs a boot to find.
+      {
+        const uint64_t pay = a[2], paylen = a[3];
+        if (pay && paylen && paylen <= 512) {
+          const uint8_t* b = reinterpret_cast<const uint8_t*>(pay);
+          char hex[3 * 64 + 1];
+          size_t hn = 0;
+          const uint64_t shown = paylen < 64 ? paylen : 64;
+          for (uint64_t i = 0; i < shown; ++i) {
+            static const char kHex[] = "0123456789abcdef";
+            hex[hn++] = kHex[b[i] >> 4];
+            hex[hn++] = kHex[b[i] & 0xf];
+            hex[hn++] = ' ';
+          }
+          hex[hn] = 0;
+          logf("ikernel:   abort payload %llu bytes (%llu shown): %s", (unsigned long long)paylen,
+               (unsigned long long)shown, hex);
+        }
+      }
       log_guest_frames(c.x()[29]);
       // What it was doing when it stopped: the assertion names no call, and these do.
       trap::dump_pid1_ring();
