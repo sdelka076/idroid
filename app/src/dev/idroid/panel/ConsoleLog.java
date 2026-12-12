@@ -384,9 +384,15 @@ final class ConsoleLog {
                 t = pump;
                 LogFile.class.notifyAll();
             }
+            // The writer is waited for until its queue is empty, not for a fixed two seconds: the
+            // caller stops this to read the file (the host's test does exactly that), and a runner
+            // whose CPU is busy took longer than two seconds to drain 900,000 lines -- the test then
+            // read the file before its last line had been written, and failed on a build that was
+            // correct. A boot writes 10 MB in hours, so the wait is bounded by the queue, and the
+            // queue is bounded by QUEUE_MAX.
             if (t != null && t != Thread.currentThread()) {
                 try {
-                    t.join(2000);   // the last batch, or two seconds of patience
+                    while (t.isAlive()) t.join(500);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
