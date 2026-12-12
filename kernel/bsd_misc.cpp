@@ -223,23 +223,85 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       //
       // Every process here is of one kind (interactive, freshly launched) and is not a jetsam
       // candidate, so the answer is the same for all of them and is written where the caller
-      // asked for it: 4 bytes of flags. The list commands answer zero entries, which they already
-      // did.
+      // asked for it: 4 bytes of flags.
+      //
+      // (command, pid, flags, buffer, buffersize) -- five arguments, as XNU's
+      // memorystatus_control. This read the buffer out of the flags slot and the size out of
+      // the buffer slot, so every command that copies something out read a call's third word
+      // as an address: a small integer there is the ERANGE (34) that launchd reports, and a
+      // capability-sized one would have been a write to whatever it named.
       uint32_t cmd = static_cast<uint32_t>(a[0]);
-      uint64_t pid_arg = a[1], buf = a[2], cap = a[3];
+      uint64_t pid_arg = a[1], buf = a[3], cap = a[4];
       switch (cmd) {
-        case 1:   // GET_PRIORITY_LIST: no entries
-        case 3:   // GET_SNAPSHOT
+        case 1: {  // GET_PRIORITY_LIST
+          // A memorystatus_priority_entry_t, which XNU's get_priority_list returns whole and
+          // returns the count of. This answered zero bytes, and launchd's reader of a single
+          // pid's entry treats that as a failure -- it takes only `sizeof(entry)` (24) as
+          // success and otherwise reports the errno that was already set, which after the
+          // coalition call before it is ERANGE (34) whatever happened here. That is the
+          // "failed to query memory status priority for PID 59: Result too large (34)" in the
+          // boot logs, and the job assumption it fails (0x3) is the one that ends in the 0xf
+          // abort 155 s in.
+          //
+          // One entry, as XNU builds it: the pid, its effective priority, its user data, its
+          // active memory limit in MB, and its state flags. Every process here is interactive
+          // and freshly launched, so the priority is the foreground band and nothing is
+          // suspended or frozen.
+          struct Entry {
+            int32_t pid, priority;
+            uint64_t user_data;
+            int32_t limit;
+            uint32_t state;
+          };
+          constexpr size_t kEntry = sizeof(Entry);  // 24, XNU's memorystatus_priority_entry_t
+          auto fill = [](Entry& e, int32_t pid) {
+            e.pid = pid;
+            e.priority = 10;  // JETSAM_PRIORITY_FOREGROUND
+            e.user_data = 0;
+            e.limit = 0;  // "the default per-process limit", which is what <= 0 means
+            e.state = 0;
+          };
+          if (pid_arg) {
+            // One pid's entry, and its size as the answer -- XNU's list_size here is
+            // `sizeof(entry) * 1`, and 24 is the number launchd checks for.
+            if (!buf) { *out = Sys::ok(kEntry); return true; }
+            if (cap < kEntry) { *out = Sys::fail(d::EINVAL_); return true; }
+            Entry e{};
+            fill(e, static_cast<int32_t>(pid_arg));
+            memcpy(gp<uint8_t>(buf), &e, kEntry);
+            *out = Sys::ok(kEntry);
+            return true;
+          }
+          // Every process. A null buffer asks only how many bytes they would take.
+          int32_t pids[512];
+          const int n = proc::guest_pids(pids, 512);
+          if (!buf) {
+            *out = Sys::ok(static_cast<uint64_t>(kEntry) * static_cast<uint64_t>(n));
+            return true;
+          }
+          // Each process, in pid order, as far as the buffer holds.
+          size_t written = 0;
+          for (int i = 0; i < n && written + kEntry <= cap; ++i) {
+            Entry e{};
+            fill(e, pids[i]);
+            memcpy(gp<uint8_t>(buf) + written, &e, kEntry);
+            written += kEntry;
+          }
+          *out = Sys::ok(written);
+          return true;
+        }
+        case 3:   // GET_SNAPSHOT: no snapshot is kept
           *out = Sys::ok(0);
           return true;
-        case 2:   // SET_PRIORITY_PROPERTIES
-        case 4:   // GET_FLAGS
-        {
-          // MEMORYSTATUS_FLAGS for a process here: not-suspended, no reason to keep or to kill.
-          // 0 is a real answer and says both.
-          const uint32_t flags = 0;
-          if (buf && cap >= 4) memcpy(gp<uint8_t>(buf), &flags, 4);
+        case 2:   // SET_PRIORITY_PROPERTIES: whatever the caller asked for is fine here
           ILOG(kTrap, "  memorystatus_control cmd %u pid %llu", cmd, (unsigned long long)pid_arg);
+          *out = Sys::ok(0);
+          return true;
+        case 4: {  // GET_PRESSURE_STATUS
+          // XNU's memorystatus_cmd_get_pressure_status writes no buffer at all: it sets the
+          // return value to 1 when the system is under pressure and 0 when it is not
+          // (`*retval = (kVMPressureNormal != memorystatus_vm_pressure_level) ? 1 : 0`), and
+          // pressure here is always normal.
           *out = Sys::ok(0);
           return true;
         }
@@ -379,32 +441,54 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_coalition_info: {
-      // (operation, void* buffer, size, uint64_t* id_out): the coalition's description.
-      // This answered ENOTSUP, and launchd asks it about every job it takes down -- in its own log
-      // that is the warning "failed to query memory status priority for PID 38: Result too large
-      // (34)" / "Operation not supported (45)". Two calls in the second the 19:31 boot ended:
+      // coalition_info(uint32_t flavor, uint64_t *cid, void *buffer, size_t *bufsize) -- XNU's
+      // bsd/kern/sys_coalition.c, and the shape matters: `cid` is an in pointer to the coalition
+      // the caller means, and `bufsize` is an in/out pointer to the size of `buffer`, read with
+      // copyin before the flavor is looked at.
       //
-      //     150.2s coalition_info(0x2, ...) -> errno 45
-      //     153.3s coalition_info(0x2, ...) -> errno 45
-      //     153.3s abort_with_payload ... launchd + 333176 ...: 0xf
+      // This read `a[1]` as the buffer and `a[2]` as its size, so `cid`'s address was treated as
+      // an output buffer, the flavor's buffer was treated as a size, and every call answered
+      // ERANGE (34) once the size slot held a small number. That is the 34 in launchd's
+      // "failed to query memory status priority ... Result too large (34)", which is the job
+      // assumption (0x3) that ends 155 s into every boot in the 0xf abort.
       //
-      // A process here is in one resource coalition (a fixed id), and every process is in it.
-      const uint32_t op = static_cast<uint32_t>(a[0]);
+      // A process here is in one jetsam coalition, id 1, and every process is in it: the
+      // resource usage of it is all zeroes, which is an honest answer for an idle system.
+      const uint32_t flavor = static_cast<uint32_t>(a[0]);
+      const uint64_t cidp = a[1], buffer = a[2], bufsizep = a[3];
       uint64_t cid = 1;
-      if (a[1]) {
-        uint64_t cap = a[2];
-        if (op == 2 || op == 3) {  // COALITION_INFO_RESOURCE / _ALL: the id, 8 bytes
-          if (cap < 8) { *out = Sys::fail(d::ERANGE_); return true; }
-          memcpy(gp<uint8_t>(a[1]), &cid, 8);
-          if (a[3]) memcpy(gp<uint8_t>(a[3]), &cid, 8);
-        } else {
-          // COALITION_INFO_MEMBERS / _NAME / _LEDGER: no members to list, and the caller is told
-          // so by a count of zero rather than by an error it reads as "the kernel is broken".
-          memset(gp<uint8_t>(a[1]), 0, cap > 1024 ? 1024 : cap);
-          uint32_t members = 0;
-          if (cap >= 4) memcpy(gp<uint8_t>(a[1]), &members, 4);
-          if (a[3]) memcpy(gp<uint8_t>(a[3]), &cid, 8);
+      if (cidp) memcpy(&cid, gp<uint8_t>(cidp), sizeof cid);
+      // XNU reads the size, copies out MIN(size, ...) and writes the copied length back.
+      uint64_t cap = 0;
+      if (bufsizep) memcpy(&cap, gp<uint8_t>(bufsizep), sizeof cap);
+      // XNU's copyout is `copyout(src, buffer, MIN(bufsize, sizeof(*src)))`: a short buffer
+      // gets what fits, not an error, and `bufsize` is not written back by coalition_info.
+      const auto put = [&](const void* src, size_t len) {
+        const size_t n = cap < len ? static_cast<size_t>(cap) : len;
+        if (buffer && n) memcpy(gp<uint8_t>(buffer), src, n);
+        return true;
+      };
+      switch (flavor) {
+        case 1: {  // COALITION_INFO_RESOURCE_USAGE: struct coalition_resource_usage, all zero
+          // 22 counts of 8 bytes, then COALITION_NUM_THREAD_QOS_TYPES (7) of them, then 7 more:
+          // 232 bytes, the struct in osfmk/mach/coalition.h. All zero is an idle system's
+          // answer, which is what this is.
+          uint8_t zeros[232] = {};
+          put(zeros, sizeof zeros);
+          break;
         }
+        case 2:   // COALITION_INFO_SET_NAME: a name, kept nowhere
+          *out = Sys::ok(0);
+          return true;
+        case 3:   // COALITION_INFO_SET_EFFICIENCY: no e-cores to steer by
+          *out = Sys::ok(0);
+          return true;
+        default:
+          // A flavor nobody here implements: XNU's own default is EINVAL, and a caller that
+          // gets EINVAL learns the kernel does not have that query rather than that something
+          // broke.
+          *out = Sys::fail(d::EINVAL_);
+          return true;
       }
       *out = Sys::ok(0);
       return true;
