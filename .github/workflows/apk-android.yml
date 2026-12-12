@@ -7,6 +7,11 @@ on:
     branches: ['arena/9f1a8463-idroid']
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml']
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: 'Rebuild the GPU prebuilts (gpu/prebuilt) instead of using them'
+        type: boolean
+        default: false
 
 concurrency:
   group: apk-android-${{ github.ref }}
@@ -22,7 +27,49 @@ jobs:
   # whether it did; the APK job takes them when they are here. Separate on purpose: this one
   # involves rustup, a dated nightly and upstream crates, and a red run of it must not stop a
   # firmware install from being possible.
+  # The GPU's host, its library and the library's compile helper, when the build has to make
+  # them: they are iOS-side files that depend on nothing in this tree (gpu/host includes no
+  # kernel header; the library and its helper are built from pinned upstream commits in
+  # gpu/env.sh), so an unchanged one is the same bytes every time -- and rebuilding it cost
+  # eight to twelve minutes on every push, for a file the APK then carried unchanged.
+  #
+  # gpu/prebuilt/ holds the three. This job is skipped when they are there and hashes.txt
+  # records what input they were built from; it is the way to remake them (run this job with
+  # `rebuild` checked, then commit what it uploads).
+  gpu-prebuilt:
+    runs-on: ubuntu-24.04
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # An input is the four sources of these files plus the two upstream commits: any of them
+      # changing makes the prebuilt stale, and the tag/commit recorded beside it says so.
+      - name: Are the prebuilts current?
+        id: check
+        run: |
+          set -euo pipefail
+          P=gpu/prebuilt
+          want="$(cat "$P/hashes.txt" 2>/dev/null || echo none)"
+          now="$(sha256sum gpu/host/gpu-host.cpp gpu/env.sh scripts/build-gpu.sh \
+                  | sha256sum | cut -d' ' -f1) $(git rev-parse HEAD:gpu/patches 2>/dev/null || echo none)"
+          have_any=$(ls "$P"/*.so "$P"/reims-vgpu-compile 2>/dev/null | wc -l)
+          echo "now:      $now"
+          echo "recorded: $want"
+          if [ "$have_any" -eq 3 ] && [ "$want" = "$now" ] && [ "${{ github.event.inputs.rebuild || 'no' }}" != "yes" ]; then
+            echo "ready=no-build" >> "$GITHUB_OUTPUT"   # the files are here and current
+            echo "the prebuilts are current: the GPU job is skipped"
+          else
+            echo "ready=build" >> "$GITHUB_OUTPUT"
+            echo "the prebuilts are missing or stale: building them"
+          fi
+          echo "now=$now" >> "$GITHUB_OUTPUT"
+
+  # Run by hand when the prebuilts must be remade (a new upstream commit, a change to
+  # gpu-host.cpp). It uploads what it built; committing that is the update.
   gpu-host:
+    needs: gpu-prebuilt
+    if: needs.gpu-prebuilt.outputs.ready == 'build'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -55,12 +102,6 @@ jobs:
           echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
           test -d "$NDK"
 
-      # The working copy's rust-toolchain.toml names a dated nightly; rustup installs it on
-      # first use in the crate's directory. Its rustup targets have no Android one -- the
-      # build scripts add it (build-gpu.sh's rust_target).
-      # Build dependencies of a Rust workspace on Linux: libclang for bindgen (the Vulkan and
-      # Metal headers are bound at build time), cmake/ninja and a C compiler for the crates
-      # that build C (jemalloc among them).
       - name: Rust and build dependencies
         run: |
           sudo apt-get update
@@ -72,10 +113,6 @@ jobs:
       - name: Sources (reims-vgpu, metal2vulkan, with this tree's patches)
         run: scripts/gpu-sources.sh
 
-      # lib: cargo, the nightly, the NDK's linker. host and record: the NDK alone.
-      # Fails with the first error as the step's annotation: the step logs and the artifact
-      # are not reachable from every client (the Azure blob behind them is not), but the
-      # check run's annotation is.
       - name: Build the library, the host and the record tool
         run: |
           mkdir -p build
@@ -93,18 +130,17 @@ jobs:
             ls -l "build/gpu/$f"
           done
 
-
-      # Flat, so the APK job knows where each file goes.
-      - name: What the APK takes
+      - name: What the APK takes, under the names it takes them by
         if: success()
         run: |
           mkdir -p build/gpu-out
-          cp build/gpu/host/bin/gpu-host build/gpu/host/bin/reims-vgpu-compile \
-             build/gpu/host/lib/libreims_vgpu.so build/gpu/host/bin/record-device build/gpu-out/
+          cp build/gpu/host/bin/gpu-host build/gpu-out/gpu-host
+          cp build/gpu/host/bin/reims-vgpu-compile build/gpu-out/reims-vgpu-compile
+          cp build/gpu/host/lib/libreims_vgpu.so build/gpu-out/libreims_vgpu.so
+          cp build/gpu/host/bin/record-device build/gpu-out/record-device
+          sha256sum build/gpu-out/* | tee build/gpu-out/SHA256SUMS
           ls -l build/gpu-out
 
-      # One directory, and nothing beside it: the archive then holds the four files themselves
-      # (an artifact's paths are relative to what its entries have in common).
       - uses: actions/upload-artifact@v7
         if: success()
         with:
@@ -123,7 +159,7 @@ jobs:
     # The GPU's host and the three iOS parts (the Mac job: the speaker driver, the IPA
     # installer, iOS's Metal bundle), each when it built, and the APK either way: an install
     # of the firmware must not depend on an upstream Rust workspace or on a Mac runner.
-    needs: gpu-host
+    needs: [gpu-prebuilt, gpu-host]
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -133,12 +169,26 @@ jobs:
       # The GPU path's host, built on a runner without Xcode (the job above). Absent when
       # that job failed: the APK then says so in the guide instead of carrying a host that
       # was not built.
-      - name: The GPU's host from the job above
+      # The GPU's host: from the tree (gpu/prebuilt, the usual case -- it is the same bytes
+      # every build) or from gpu-host above, when that job had to make them.
+      - name: The GPU's host
         uses: actions/download-artifact@v8
         continue-on-error: true
+        if: needs.gpu-host.result == 'success'
         with:
           name: gpu-host-linux
           path: build/gpu-out
+
+      - name: The GPU's host, from the tree
+        if: needs.gpu-host.result != 'success'
+        run: |
+          mkdir -p build/gpu-out
+          P=gpu/prebuilt
+          for f in gpu-host libreims_vgpu.so reims-vgpu-compile record-device; do
+            if [ -f "$P/$f" ]; then cp "$P/$f" build/gpu-out/; fi
+          done
+          ls -l build/gpu-out
+          sha256sum build/gpu-out/* 2>/dev/null || true
 
       # The Mac's three: the `ios-parts` release the Mac workflow (iOS parts (Mac)) uploads to.
       # A release, not an artifact: a workflow cannot depend on another workflow's job.

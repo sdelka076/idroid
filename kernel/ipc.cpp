@@ -554,7 +554,7 @@ void enqueue(uint32_t id, Msg* m) {
     }
     if (n) logf("    strings: %s", out);
   }
-  if (log_on(Log::kLoad)) {
+  if (log_on(Log::kIpc)) {
     for (uint32_t i = 0; i < m->ndesc; ++i)
       if ((m->descs[i].type == 0 || m->descs[i].type == 4) && m->descs[i].right == R_RECEIVE)
         logf("ipc: msg id %#x from pid %d carries receive right of port %u to port %u (recv task %d, kind %d)",
@@ -703,7 +703,7 @@ uint32_t insert_in(int t, uint32_t id, uint8_t right) {
       if (g_ntimers < kTimerList) g_timers[g_ntimers++] = id;
       else g_timers_all = true;
     }
-    ILOG(kLoad, "ipc: receive right of port %u arrives in task %d (pid %d) as %#x (queued %u)", id, t,
+    ILOG(kIpc, "ipc: receive right of port %u arrives in task %d (pid %d) as %#x (queued %u)", id, t,
          g->tasks[t].pid, n, p.count);
   }
   return n;
@@ -737,7 +737,7 @@ bool copyin(uint32_t name, uint32_t disposition, uint32_t* id_out, uint8_t* righ
     case 16:  // MOVE_RECEIVE
       if (!e->recv) return false;
       e->recv = false;
-      ILOG(kLoad, "ipc: receive right of port %u leaves task %d (name %#x)", id, p.recv_task, name);
+      ILOG(kIpc, "ipc: receive right of port %u leaves task %d (name %#x)", id, p.recv_task, name);
       p.recv_task = -1;
       if (!e->send_urefs && !e->sonce) free_name(name);
       *right_out = R_RECEIVE;
@@ -1929,7 +1929,7 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
             // succeeds with no delivery (XNU's MACH_SEND_TO_DEAD_NAME); it used to answer
             // MACH_SEND_INVALID_DEST here, and launchd -- 102 of the 183 such lines in the boot
             // that died -- then failed its own assertion 211 s in.
-            ILOG(kMissing, "ikernel: pid %d send id %#x to a dead name %#x (port %u): delivered nowhere, as XNU does",
+            ILOG(kIpc, "ikernel: pid %d send id %#x to a dead name %#x (port %u): delivered nowhere, as XNU does",
                  g->tasks[g_task].pid, a.id, a.remote, de->was_port);
             // The rights inside it are still the caller's: read it so a MOVE_* is consumed
             // once, then drop it.

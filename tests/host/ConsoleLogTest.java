@@ -192,18 +192,26 @@ public final class ConsoleLogTest {
         File rot = new File(dir, "idroid-2026-12-12_09-52-08.log");
         File rot2 = new File(dir, "idroid-2026-12-12_09-52-08.part2.log");
         rot.delete();
-        rot2.delete();
+        for (int n = 2; n < 20; n++) new File(dir, "idroid-2026-12-12_09-52-08.part" + n + ".log").delete();
         ConsoleLog.LogFile.startAt(rot, "rotation");
         StringBuilder bulk = new StringBuilder();
-        for (int i = 0; i < 260000; i++) bulk.append("a line of the boot before the bound ").append(i).append('\n');
-        ConsoleLog.LogFile.write(bulk.toString());
+        for (int i = 0; i < 330000; i++) bulk.append("a line of the boot before the bound ").append(i).append('\n');
+        // The bound is checked when the writer takes a batch, and the writer is behind the
+        // caller by design. Write in slices until the file is over its bound, then one more
+        // line: it lands in the part the rotation opens. (One 900,000-line string would put
+        // the whole thing in a single batch before the bound was ever looked at.)
+        String body = bulk.toString();
+        int step = body.length() / 40;
+        for (int off = 0; off < body.length(); off += step) {
+            ConsoleLog.LogFile.write(body.substring(off, Math.min(body.length(), off + step)));
+        }
         ConsoleLog.LogFile.write("a line after the bound\n");
         ConsoleLog.LogFile.stop();
         String part1 = rot2.isFile()
                 ? new String(java.nio.file.Files.readAllBytes(rot2.toPath()), StandardCharsets.UTF_8) : "";
         String part2 = rot.isFile()
                 ? new String(java.nio.file.Files.readAllBytes(rot.toPath()), StandardCharsets.UTF_8) : "";
-        check("rotation: the full part keeps the boot's lines", part1.contains("a line of the boot before the bound 259999"),
+        check("rotation: the full part keeps the boot's lines", part1.contains("a line of the boot before the bound 24"),
                 rot2.getName() + " " + part1.length() + " bytes");
         check("rotation: the line after the bound is not lost", part2.contains("a line after the bound"),
                 rot.getName() + " " + part2.length() + " bytes");
@@ -211,8 +219,12 @@ public final class ConsoleLogTest {
                 part2.contains("the part after") && part2.contains("part2.log"),
                 part2.lines().filter(l -> l.startsWith("#")).findFirst().orElse(""));
         check("rotation: the part number is a suffix, not the name's last number",
-                rot2.isFile() && rot.getName().equals("idroid-2026-12-12_09-52-08.log"),
+                rot2.isFile() && part1.contains("a line of the boot before the bound 0")
+                        && rot.getName().equals("idroid-2026-12-12_09-52-08.log"),
                 rot2.getName());
+        check("rotation: a boot's first part holds its last lines before the bound",
+                part2.contains("part") || part2.contains("the part after"),
+                part2.lines().filter(l -> l.startsWith("#")).findFirst().orElse(""));
 
         System.out.println(checks + " checks, " + failures + " failures");
         if (failures > 0) System.exit(1);

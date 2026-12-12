@@ -16,6 +16,11 @@ enum class Log : uint32_t {
   kCaller = 1u << 6,   // with trap: the guest return address of each call
   kFrames = 1u << 7,   // the display: swaps a second and how long each waited for its picture;
                        // a moving finger's samples a second and how they were spaced
+  kIpc = 1u << 8,      // every receive right arriving, leaving and riding a message; every send
+                       // to a name that is already dead; every port that dies with send rights.
+                       // Off unless asked for: it is 95% of what a boot writes (107,882 of the
+                       // 191,651 lines of one boot were rights arriving one by one), and a log
+                       // that big is read by nobody -- the opposite of what a log is for.
 };
 
 extern uint32_t g_log_mask;

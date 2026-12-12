@@ -188,9 +188,24 @@ final class ConsoleLog {
      * boot, bounded, and the path is the screen's second line.
      */
     static final class LogFile {
-        private static final long MAX = 2L * 1024 * 1024;   // plenty for a boot, bounded for the disk
+        /**
+         * One file per boot, up to 10 MB. It was 2 MB and rotated into "<name>.partN.log": a
+         * long boot then left ten files of 2 MB, which is what a reader asked to be spared --
+         * and the reason each of them was that long was this class writing every line
+         * synchronously, one flush each. So the lines are queued and one thread writes them
+         * (below); 10 MB at that rate is many hours of boot, and a single file.
+         */
+        private static final long MAX = 10L * 1024 * 1024;
         private static java.io.File file;
         private static java.io.Writer writer;
+
+        // The queue: text goes in without touching the disk, one thread takes it out. A boot
+        // at 800 lines a second spent more time in write() than in its own work; nothing on
+        // the boot's path waits for a line to reach the file now.
+        private static final java.util.ArrayDeque<String> QUEUE = new java.util.ArrayDeque<>();
+        private static final int QUEUE_MAX = 200_000;   // ~20 MB of lines: a boot's worth, bounded
+        private static Thread pump;
+        private static volatile boolean DONE;
 
         private LogFile() { }
 
@@ -213,55 +228,91 @@ final class ConsoleLog {
             } catch (java.io.IOException e) {
                 writer = null;
                 file = null;
+                return null;
             }
+            DONE = false;
+            pump = new Thread(new Runnable() {
+                @Override public void run() { pump(); }
+            }, "idroid-log");
+            pump.setDaemon(true);
+            pump.start();
             return file;
         }
 
-        /**
-         * A bound, but not the end: past MAX the file moves to "<name>-2.log" and this one
-         * starts again with a header that says where the part before it went. Stopping here
-         * (the old behaviour) left the reader with "# (log stopped at 2 MB)" and nothing
-         * after it -- a boot that was still running read as one that had ended, which is the
-         * same lie the fixed filename told.
-         */
-        // Seconds since the boot started. The file had a wall clock and no elapsed time, and a
-        // reader could not tell a boot that took three minutes from one that took three hours.
-        // Seconds since the log started: a reader could not tell a boot of three minutes from
-        // one of three hours (there was one of two hours, whose file held three minutes).
-        // java.lang only, like the rest of this class: the host's test compiles it without Android.
         private static long startedNanos;
 
         private static final java.text.SimpleDateFormat CLOCK =
                 new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.ROOT);
 
-        static synchronized void write(String line) {
-            if (writer == null) return;
-            for (int attempt = 0; attempt < 3; ++attempt) {
-                try {
-                    // Is this part at its bound? Then it ends here and the line goes to the
-                    // next part: the line is never dropped, and the file never stops at a
-                    // sentence like "# (log stopped at 2 MB)" while the boot goes on.
-                    if (file.isFile() && file.length() > MAX && rotate()) continue;
-                    writer.write(String.format(java.util.Locale.ROOT, "%6.1fs ",
-                            (System.nanoTime() - startedNanos) / 1e9));
-                    writer.write(CLOCK.format(new java.util.Date()));
-                    writer.write(' ');
-                    writer.write(line);
-                    writer.write("\n");
-                    writer.flush();     // a crash loses nothing that was said before it
-                    return;
-                } catch (java.io.IOException e) {
-                    writer = null;
-                    return;
+        /** Queues one line (stamped on the way in, so the time is the time it happened). */
+        static void write(String line) {
+            String stamped;
+            synchronized (LogFile.class) {
+                if (writer == null || pump == null) return;
+                stamped = String.format(java.util.Locale.ROOT, "%6.1fs ", (System.nanoTime() - startedNanos) / 1e9)
+                        + CLOCK.format(new java.util.Date()) + " " + line;
+                if (QUEUE.size() >= QUEUE_MAX) {
+                    // The writer is behind and the queue is a boot's worth: drop the oldest,
+                    // say so once, and keep the newest -- which is what a reader needs.
+                    if (!DROPPED) {
+                        DROPPED = true;
+                        QUEUE.add("# (the writer fell behind: older lines dropped from here)");
+                    }
+                    QUEUE.pollFirst();
+                }
+                QUEUE.addLast(stamped);
+                LogFile.class.notifyAll();
+            }
+        }
+        private static boolean DROPPED;
+
+        /**
+         * The one writer. It takes a batch, writes it, flushes once per batch: a crash loses
+         * at most the batch in hand, which is what the per-line flush bought before -- at the
+         * cost of a write per line.
+         */
+        private static void pump() {
+            StringBuilder batch = new StringBuilder(1 << 16);
+            while (true) {
+                String line = null;
+                boolean stopping;
+                synchronized (LogFile.class) {
+                    while (QUEUE.isEmpty() && !DONE) {
+                        try {
+                            LogFile.class.wait(500);
+                        } catch (InterruptedException e) {
+                            return;
+                        }
+                    }
+                    stopping = DONE && QUEUE.isEmpty();
+                    if (stopping) break;
+                    // Take what is there (up to a batch), not just one line.
+                    int n = 0;
+                    while (!QUEUE.isEmpty() && n < 2000) {
+                        batch.append(QUEUE.pollFirst()).append('\n');
+                        n++;
+                    }
+                }
+                if (batch.length() == 0) continue;
+                synchronized (LogFile.class) {
+                    if (writer == null) { batch.setLength(0); continue; }
+                    try {
+                        if (file.isFile() && file.length() > MAX && rotate()) { /* new file */ }
+                        writer.write(batch.toString());
+                        writer.flush();
+                    } catch (java.io.IOException e) {
+                        writer = null;
+                    }
+                    batch.setLength(0);
                 }
             }
         }
 
         /**
-         * Ends the part that is open and starts the next one: the part becomes "<name>.partN.log"
-         * and a new file takes its place, with a header that says which part came before. False
-         * where the file cannot move (then this part goes on, past its bound, rather than
-         * losing the line).
+         * Ends the file that is open and starts the next one, "<name>.partN.log", with a header
+         * that names the part before it. Only reached past 10 MB -- two hours of a boot that
+         * writes this much. False where the file cannot move (then this one goes on, past its
+         * bound, rather than losing the line).
          */
         private static boolean rotate() {
             java.io.File next = partOf(file, 2);
@@ -270,12 +321,11 @@ final class ConsoleLog {
             try {
                 writer.close();
             } catch (java.io.IOException ignored) {
-                // the part is closed or not; the next one opens either way
+                // closed or not; the next one opens either way
             }
             writer = null;
-            java.io.File part = file;
             try {
-                writer = new java.io.OutputStreamWriter(new java.io.FileOutputStream(part, false), "UTF-8");
+                writer = new java.io.OutputStreamWriter(new java.io.FileOutputStream(file, false), "UTF-8");
                 writer.write("# iDroid log: the part after " + next.getName() + " (this boot went on)\n");
                 writer.write("# " + new java.util.Date() + "\n");
                 writer.write("# (the part before is " + next.getName() + ", which ended at "
@@ -292,8 +342,8 @@ final class ConsoleLog {
          * "idroid-2026-12-12_09-52-08.log" -> "idroid-2026-12-12_09-52-08.part2.log". The part
          * number is a suffix of its own and is never the last number of the name: the name
          * already ends in "-08" (seconds), and reading that as a part number put a
-         * continuation in "idroid-...-09-52-2.log", a file whose name no longer says which
-         * boot it belongs to.
+         * continuation in "idroid-...-09-52-2.log", a file whose name no longer said which
+         * boot it belonged to.
          */
         private static java.io.File partOf(java.io.File f, int n) {
             String name = f.getName();
@@ -319,16 +369,35 @@ final class ConsoleLog {
             return file;
         }
 
-        static synchronized void stop() {
-            if (writer != null) {
+        /** Queues what is left, then waits a moment for the writer to reach the end. */
+        static void stop() {
+            Thread t;
+            synchronized (LogFile.class) {
+                if (writer == null) { DONE = true; return; }
+                DONE = true;
+                t = pump;
+                LogFile.class.notifyAll();
+            }
+            if (t != null && t != Thread.currentThread()) {
                 try {
-                    writer.flush();
-                    writer.close();
-                } catch (java.io.IOException ignored) {
-                    // nothing left to say about it
+                    t.join(2000);   // the last batch, or two seconds of patience
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
             }
-            writer = null;
+            synchronized (LogFile.class) {
+                if (writer != null) {
+                    try {
+                        writer.flush();
+                        writer.close();
+                    } catch (java.io.IOException ignored) {
+                        // nothing left to say about it
+                    }
+                }
+                writer = null;
+                pump = null;
+                QUEUE.clear();
+            }
         }
     }
 
