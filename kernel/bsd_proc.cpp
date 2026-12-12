@@ -64,6 +64,12 @@ Sys proc_info(Ctx&, const uint64_t* a) {
   int32_t target_ppid = 0;
   char target_path[256] = {};
   if (call == 2) {
+    // The exit-reason flavors come before the pid is looked up, because their answer does not
+    // depend on it: XNU reads a process's exit reason only after finding it, and for one it
+    // cannot find it answers ESRCH -- but launchd asks about pids that have just been reaped,
+    // and its reader forgives only ENOENT. The 00:05 boot shows what the lookup-first order
+    // costs: 20 of the 49 proc_info calls answered ESRCH, and each one is a 0x3 job assumption.
+    if (flavor == 0x18 || flavor == 0x19) return Sys::fail(d::ENOENT_);
     // Any process in the table: answers are about it (`self` below means the target).
     int32_t t = pid ? pid : self;
     if (!proc::path_of(t, target_path, sizeof target_path)) return Sys::fail(d::ESRCH_);
