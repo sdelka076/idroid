@@ -318,9 +318,37 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = Sys::ok(0);
       return true;
     }
-    case B_coalition_info:
-      *out = Sys::fail(d::ENOTSUP_);
+    case B_coalition_info: {
+      // (operation, void* buffer, size, uint64_t* id_out): the coalition's description.
+      // This answered ENOTSUP, and launchd asks it about every job it takes down -- in its own log
+      // that is the warning "failed to query memory status priority for PID 38: Result too large
+      // (34)" / "Operation not supported (45)". Two calls in the second the 19:31 boot ended:
+      //
+      //     150.2s coalition_info(0x2, ...) -> errno 45
+      //     153.3s coalition_info(0x2, ...) -> errno 45
+      //     153.3s abort_with_payload ... launchd + 333176 ...: 0xf
+      //
+      // A process here is in one resource coalition (a fixed id), and every process is in it.
+      const uint32_t op = static_cast<uint32_t>(a[0]);
+      uint64_t cid = 1;
+      if (a[1]) {
+        uint64_t cap = a[2];
+        if (op == 2 || op == 3) {  // COALITION_INFO_RESOURCE / _ALL: the id, 8 bytes
+          if (cap < 8) { *out = Sys::fail(d::ERANGE_); return true; }
+          memcpy(gp<uint8_t>(a[1]), &cid, 8);
+          if (a[3]) memcpy(gp<uint8_t>(a[3]), &cid, 8);
+        } else {
+          // COALITION_INFO_MEMBERS / _NAME / _LEDGER: no members to list, and the caller is told
+          // so by a count of zero rather than by an error it reads as "the kernel is broken".
+          memset(gp<uint8_t>(a[1]), 0, cap > 1024 ? 1024 : cap);
+          uint32_t members = 0;
+          if (cap >= 4) memcpy(gp<uint8_t>(a[1]), &members, 4);
+          if (a[3]) memcpy(gp<uint8_t>(a[3]), &cid, 8);
+        }
+      }
+      *out = Sys::ok(0);
       return true;
+    }
     case B_persona:
       *out = persona_call(a);
       return true;
