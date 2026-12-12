@@ -74,7 +74,35 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       return copy_out(buf, cap, &p, 4);
     }
     case 2: {  // PIDINFO
-      if (pid != self && pid != 0) return Sys::fail(d::ESRCH_);
+      // A gone process is answered as one: 24 and 25 (the exit reason) say ESRCH, everything else
+      // says what kind of thing it is not. This used to refuse every query about another pid with
+      // ESRCH, and the last second of the 18:46 boot reads:
+      //
+      //     coalition_info(0x2, ...) -> errno 45      (ENOTSUP)
+      //     proc_info(0x2, 0x26 /*38*/, 0x19, ...) -> errno 3
+      //     abort_with_payload ... launchd + 333176 : 0xf
+      //
+      // -- launchd asking about pid 38 (bluetoothd, just gone) and being told the pid does not
+      // exist, which is the same answer it gets for a name that was never registered.
+      if (pid != self && pid != 0) {
+        switch (flavor) {
+          case 24: case 25: return Sys::fail(d::ESRCH_);  // the exit reason is gone with it
+          case 20: {  // PROC_PIDCOALITIONINFO: a dead process has a coalition too
+            uint64_t b[5] = {1, 2, 0, 0, 0};
+            return copy_out(buf, cap, b, sizeof b);
+          }
+          case 17: {  // PROC_PIDUNIQIDENTIFIERINFO
+            uint8_t b[56] = {};
+            uint64_t uniq = static_cast<uint64_t>(pid), puniq = 1;
+            memcpy(b + 16, &uniq, 8);
+            memcpy(b + 24, &puniq, 8);
+            int32_t idv = 1;
+            memcpy(b + 32, &idv, 4);
+            return copy_out(buf, cap, b, sizeof b);
+          }
+          default: return Sys::fail(d::ESRCH_);
+        }
+      }
       proc::Cred cr{};
       proc::cred_of_pid(pid, &cr);  // the target's ids
       switch (flavor) {

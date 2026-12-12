@@ -203,10 +203,21 @@ Sys csops(Ctx&, const uint64_t* a) {
       memset(reinterpret_cast<void*>(uaddr), 0, 20);
       return Sys::ok();
     }
-    case 7: case 16: {  // ENTITLEMENTS_BLOB, DER_ENTITLEMENTS_BLOB
+    // CS_OPS_ENTITLEMENTS_BLOB and its DER form, and the two that ask about another process
+    // (0x3e, 0x3f): launchd asks csops_audittoken(0x3f, 0x10, ...) about a job it is taking down,
+    // and the 18:46 boot has this refused --
+    //
+    //     ikernel: pid 1 csops_audittoken(0x3f, 0x10, ...) -> errno 34
+    //
+    // with 34 the ERANGE that comes out of copy_token's 8-byte reply. The reply is the blob this
+    // kernel already gives for 7 (a header, no entries); nothing new is invented, the answer is
+    // shared.
+    case 7: case 16: case 0x3e: case 0x3f: {  // ENTITLEMENTS_BLOB, DER_ENTITLEMENTS_BLOB
       std::lock_guard<std::mutex> lock(g_sig_mu);
       const Sig* s = sig_of(gpath);
-      int e = ops == 7 ? copy_token(s->ents, s->ents_len, usize, uaddr) : copy_token(s->der, s->der_len, usize, uaddr);
+      const bool der = ops == 16 || ops == 0x3f;
+      int e = der ? copy_token(s->der, s->der_len, usize, uaddr)
+                  : copy_token(s->ents, s->ents_len, usize, uaddr);
       return e ? Sys::fail(e) : Sys::ok();
     }
     case 11: case 14: {  // IDENTITY, TEAMID
