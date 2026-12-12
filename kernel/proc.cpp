@@ -702,6 +702,16 @@ int host_pids(int32_t* out, int cap) {
   return n;
 }
 
+int guest_pids(int32_t* out, int cap) {
+  shm::Hold h(g->lock);
+  int n = 0;
+  const int32_t me = self_pid();
+  if (out && cap > 0) out[n++] = me;  // the caller is in its own list
+  for (auto& p : g->procs)
+    if (p.used && !p.exited && p.pid > 0 && p.pid != me && n < cap) out[n++] = p.pid;
+  return n;
+}
+
 int32_t host_pid_of(int32_t pid) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);

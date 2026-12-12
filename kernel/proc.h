@@ -50,6 +50,10 @@ int32_t host_pid_of(int32_t pid);  // -1: no such process
 bool poll_children();
 // The host pids of the guest processes that run (up to cap). Returns how many.
 int host_pids(int32_t* out, int cap);
+// The guest pids of the processes that run (up to cap, the caller first). Returns how many.
+// A guest pid is what a caller of proc_info, kill or wait4 uses; host pids are this kernel's
+// own bookkeeping and mean nothing inside the guest.
+int guest_pids(int32_t* out, int cap);
 
 // This process's credentials (XNU keeps them per process, across fork and exec).
 struct Cred {

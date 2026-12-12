@@ -209,16 +209,42 @@ Sys persona_call(const uint64_t* a) {
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   switch (n) {
     case B_memorystatus_control: {
-      // (command, pid, flags, buffer, buffersize)
+      // (command, pid, flags, buffer, buffersize) -- memorystatus_control on a job.
+      //
+      // The commands that read a process's memory status are the ones launchd makes about every
+      // job it is about to end, and answering them with a bare ok(0) hands it a reply it did not
+      // ask for. Its own log is the record, in the 19:52 boot:
+      //
+      //     18:55:15.121 (user/501/com.apple.bluetoothd [38]) <Warning>:
+      //                  failed to query memory status priority for PID 38:
+      //                  No such file or directory (2)
+      //     18:55:15.124 <Error>: assertion failed: launchd + 293884 ...: 0x3
+      //     18:55:15.224 <Error>: assertion failed: launchd + 333176 ...: 0xf
+      //
+      // Every process here is of one kind (interactive, freshly launched) and is not a jetsam
+      // candidate, so the answer is the same for all of them and is written where the caller
+      // asked for it: 4 bytes of flags. The list commands answer zero entries, which they already
+      // did.
       uint32_t cmd = static_cast<uint32_t>(a[0]);
+      uint64_t pid_arg = a[1], buf = a[2], cap = a[3];
       switch (cmd) {
         case 1:   // GET_PRIORITY_LIST: no entries
         case 3:   // GET_SNAPSHOT
           *out = Sys::ok(0);
           return true;
         case 2:   // SET_PRIORITY_PROPERTIES
+        case 4:   // GET_FLAGS
+        {
+          // MEMORYSTATUS_FLAGS for a process here: not-suspended, no reason to keep or to kill.
+          // 0 is a real answer and says both.
+          const uint32_t flags = 0;
+          if (buf && cap >= 4) memcpy(gp<uint8_t>(buf), &flags, 4);
+          ILOG(kTrap, "  memorystatus_control cmd %u pid %llu", cmd, (unsigned long long)pid_arg);
+          *out = Sys::ok(0);
+          return true;
+        }
         default:
-          ILOG(kTrap, "  memorystatus_control cmd %u pid %d", cmd, static_cast<int>(a[1]));
+          ILOG(kTrap, "  memorystatus_control cmd %u pid %llu", cmd, (unsigned long long)pid_arg);
           *out = Sys::ok(0);
           return true;
       }

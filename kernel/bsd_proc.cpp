@@ -50,6 +50,10 @@ Sys proc_info_extended_id(Ctx& c, const uint64_t* a) {
   return proc_info(c, b);
 }
 
+// How many pids one LISTPIDS reply may hold: the table's own bound, so one reply is the whole
+// table and a caller never needs a second call to learn there are more.
+constexpr int kMaxListPids = 1024;
+
 // proc_info(callnum, pid, flavor, arg, buffer, buffersize)
 Sys proc_info(Ctx&, const uint64_t* a) {
   int call = static_cast<int>(a[0]);
@@ -69,9 +73,26 @@ Sys proc_info(Ctx&, const uint64_t* a) {
   }
   switch (call) {
     case 1: {  // LISTPIDS
-      if (!buf) return Sys::ok(4 * 64);
-      int32_t p = self;
-      return copy_out(buf, cap, &p, 4);
+      // Every process that runs, not just the caller. This answered with the caller alone, and
+      // launchd uses the list to find what it supervises -- its own log in the 19:52 boot shows
+      // what that costs:
+      //
+      //     18:55:15.121 (com.apple.bluetoothd [38]) <Warning>:
+      //                  failed to query memory status priority for PID 38: No such file ...
+      //     18:55:15.124 <Error>: assertion failed: launchd + 293884 ...: 0x3
+      //
+      // -- and 0xf 0.1 s later. A process that is not in the list is a process whose pid then
+      // answers ESRCH to every query about it, and launchd treats a supervisor it cannot query as
+      // an assertion.
+      if (!buf) return Sys::ok(4 * kMaxListPids);
+      int32_t pids[kMaxListPids];
+      const int n = proc::guest_pids(pids, kMaxListPids);
+      int written = 0;
+      for (int i = 0; i < n && written + 4 <= static_cast<int>(cap); ++i) {
+        memcpy(reinterpret_cast<void*>(buf + written), &pids[i], 4);
+        written += 4;
+      }
+      return Sys::ok(static_cast<uint64_t>(written));
     }
     case 2: {  // PIDINFO
       if (pid != self && pid != 0 && !proc::path_of(pid, nullptr, 0)) {
