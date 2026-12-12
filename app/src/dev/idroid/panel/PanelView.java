@@ -62,6 +62,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     // seen and when, and when the first after it came (0: none yet).
     private long readyAt, framesAtReady, framesSeen, lastFrameAt, firstFrameAt;
     private long linkFrames;           // guarded by lock: the ones the link brought
+    // What the screen is doing, once a second, into the log: "stuck on the Apple logo" cannot be
+    // read from a log that says nothing about the screen, and three boots have been described
+    // that way. Says which of the two pictures is up, and whether frames are still coming.
+    private long noteAt;               // guarded by lock: when the last such line was written
+    private long framesAtLastNote;      // guarded by lock: the frame count when it was
+    private long noteWrittenAt;         // guarded by lock: when the last line was written
+    private String noteWas = "";       // guarded by lock: the line, without its numbers
     private final RectF screen = new RectF();
     private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -195,6 +202,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         boolean moving;
         synchronized (lock) {
             long now = SystemClock.uptimeMillis();
+            noteProgress(now);
             boolean up = up(now);
             moving = surfaceReady && (splashStart == 0 ? !up
                     : splashFade != 0 || up || now - splashStart < (long) (BootAnimation.INTRO * 1000));
@@ -224,6 +232,36 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             if (splashFade != 0 && now - splashFade >= SPLASH_FADE_MS) splashStart = splashFade = 0;
         }
         return shown(now);
+    }
+
+    /**
+     * What the screen is doing: iOS's own frames, our animation, or black; whether iOS has said its
+     * Home Screen is up; and how many frames came in the second before the line. Looked at once a
+     * second, written when that changes and every ten seconds otherwise. Holds lock. To the log,
+     * not to the screen.
+     */
+    private void noteProgress(long now) {
+        if (noteAt != 0 && now - noteAt < 1000) return;
+        noteAt = now;
+        String what;
+        float shownNow = splashStart == 0 ? (up(now) ? 1 : 0) : (splashFade == 0 ? 0 : 1);
+        if (!connected) what = "not connected to iOS";
+        else if (shownNow >= 1) what = "iOS's picture";
+        else if (splashStart == 0) what = "ours, waiting for iOS";
+        else what = "ours, the robot and the apple";
+        long frames = DisplayLink.frames() + linkFrames;
+        long came = frames - framesAtLastNote;
+        framesAtLastNote = frames;
+        String line = "screen: " + what + (ready ? ", iOS says its Home Screen is up"
+                                                  : ", iOS has not said its Home Screen is up");
+        // Written when that changes, and otherwise every ten seconds with the frames of the second
+        // before it: a boot that draws answers "is anything moving" with a number, and one that
+        // does not answers with a zero, without six hundred copies of one sentence.
+        if (!line.equals(noteWas) || now - noteWrittenAt >= 10_000) {
+            console.note(line + ", frames in the last second: " + came);
+            noteWas = line;
+            noteWrittenAt = now;
+        }
     }
 
     /** The Apple logo is gone from iOS's screen, the Home Screen there (class comment). Holds lock. */

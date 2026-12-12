@@ -155,6 +155,10 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   int fd = open(host_path, lflags, narrow ? (want | 0600) : want);
   if (fd >= 0 && narrow) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
+  if (fd < 0 && proc::self_pid() == 1)
+    // The failing open of pid 1, with the name it asked for: the ring in trap.cpp records the
+    // number it got back, not the path, and "open -> errno 0xd" names nothing.
+    logf("ikernel: pid 1 opens %s (flags %#x) -> errno %d", host_path, dflags, errno);
   ILOG(kPath, "open %s -> %d", host_path, fd);
   return host(fd);
 }
@@ -884,6 +888,20 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(r);
     }
     case B_write: case B_write_nocancel: {
+      // pid 1 writing to a stream that is not stdout/stderr: launchd keeps fd 3 for the text its
+      // assertions carry, and that text is the one sentence the crash frames cannot show. Three
+      // boots have now ended on the same assertion (launchd + 333176 : 0xf) with no message in
+      // the log beyond "__ABORT__", so the bytes go into the log as they are written. One line per
+      // write, only for pid 1, only up to 512 bytes.
+      if (proc::self_pid() == 1 && a[0] != 1 && a[0] != 2 && a[2] && a[2] <= 512) {
+        char text[520];
+        const size_t m = a[2];
+        memcpy(text, gp<char>(a[1]), m);
+        text[m] = 0;
+        for (size_t q = 0; q < m; ++q)
+          if (text[q] == '\n' || (text[q] && (text[q] < 0x20))) text[q] = text[q] == '\n' ? ' ' : '?';
+        logf("ikernel: pid 1 writes %zu bytes to fd %d: %s", m, static_cast<int>(a[0]), text);
+      }
       if (log_on(Log::kTrap) && a[2] < 1024) {
         char t[200];
         size_t m = a[2] < sizeof t - 1 ? a[2] : sizeof t - 1;
