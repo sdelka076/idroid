@@ -340,13 +340,35 @@ index 066945f6a9e8d94b8bf63a2e3608f190c9acba74..b2b179eaa2bcff018fbca5111c4e7eb9
          if let Some(zeros) = zeros.filter(|_| !copies.is_empty()) {
              device.cmd_copy_buffer(command, zeros, buffer, &copies);
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index ce0d17137ac7e72d8f23b924c25fda476ecf8b31..1bf0e22d5c417554212d40d4aefc793b372028ce 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -570,6 +570,27 @@
-         }
+@@ -309,11 +309,19 @@ pub(crate) const SAMPLER_DESCRIPTORS: u32 = SAMPLER_ARRAYS * SAMPLER_ELEMENTS;
+ const SAMPLED_IMAGES: u32 = crate::arrays::SAMPLED_ELEMENTS + TEXTURES;
+ 
+ /// Threads in one compute workgroup: Metal's most threads per threadgroup.
+-pub(crate) const WORKGROUP_INVOCATIONS: u32 = 1024;
++///
++/// 512, which is what Mali-G57 MC2 reports. Vulkan requires 1024 of every device, so this sits
++/// below the Vulkan floor on purpose: the number only turned away devices that run every
++/// smaller workgroup. A shader asking `[[max_total_threads_per_threadgroup]]` gets the device's
++/// own number regardless -- Metal caps it at the device's -- so asking less here costs no
++/// shader its threads.
++pub(crate) const WORKGROUP_INVOCATIONS: u32 = 512;
+ 
+ /// A compute workgroup's largest extent in each dimension. Metal allows 1024 threads along any
+ /// axis; 64 along the third is the least a lab GPU offers.
+-pub(crate) const WORKGROUP_SIZE: [u32; 3] = [1024, 1024, 64];
++///
++/// 512 along the first two axes, Mali-G57's, for the reason above.
++pub(crate) const WORKGROUP_SIZE: [u32; 3] = [512, 512, 64];
+ 
+ /// The least `timestampValidBits` Vulkan allows a queue family that has timestamps.
+ pub(crate) const TIMESTAMP_BITS: u32 = 36;
+@@ -571,6 +579,36 @@ macro_rules! feature {
      };
  }
-+
+ 
 +/// The features the floor asks for and the runtime can do without: a device that does not
 +/// report one is still a device.
 +///
@@ -359,6 +381,15 @@ diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runt
 +/// device extensions and still lack features of the 2022 roadmap, which is what Mali-G57 MC2
 +/// does -- the four below are exactly what it reported missing.
 +pub(crate) const TOLERATED: &[(&str, &str)] = &[
++    // `setViewports:count:` above one and `[[viewport_array_index]]`: a device without it draws
++    // every primitive into viewport 0, which is what a draw into any other viewport does anyway.
++    ("VkPhysicalDeviceFeatures", "multi_viewport"),
++    // A vertex function that writes or atomically updates device memory: rare, and a device
++    // without it refuses the few shaders that do rather than the device itself.
++    (
++        "VkPhysicalDeviceFeatures",
++        "vertex_pipeline_stores_and_atomics",
++    ),
 +    ("VkPhysicalDeviceFeatures", "shader_clip_distance"),
 +    (
 +        "VkPhysicalDeviceFeatures",
@@ -367,10 +398,11 @@ diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runt
 +    ("VkPhysicalDeviceVulkan12Features", "shader_output_layer"),
 +    ("VkPhysicalDeviceRobustness2FeaturesEXT", "robust_image_access2"),
 +];
- 
++
  /// The features the runtime requires.
  pub(crate) const REQUIRED: &[Feature] = &[
-@@ -1497,6 +1518,14 @@
+     // A buffer's address is its device address, used directly by shaders.
+@@ -1497,6 +1535,14 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
      for feature in REQUIRED.iter().chain(portability) {
          if *(feature.field)(&mut reported) == vk::TRUE {
              *(feature.field)(&mut features) = vk::TRUE;
@@ -499,9 +531,10 @@ index 66108619bb8535f99482214ce4087aab59bd03ca..4e6038dd23655a1837c1c361910655fb
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
+index 945e7bf920e5e959858539e5310fac73acf213fc..6c87a4ca20273cff658ad853ba76797ae095d0bc 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
-@@ -12,6 +12,7 @@
+@@ -12,6 +12,7 @@ use crate::floor::{
      INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS, OPTIONAL,
      OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS, PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK,
      PORTABILITY, PORTABILITY_STATED, PRIVATE_MEMORY, QUAD_CONTROL, REQUIRED, RING_MEMORY,
@@ -509,7 +542,7 @@ diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulka
      SHARED_MEMORY, STEP_RATES, TIMESTAMP_BITS, TIME_DOMAINS, VERSION,
  };
  use ash::vk;
-@@ -476,6 +477,61 @@
+@@ -476,6 +477,61 @@ fn a_device_at_the_floor_is_above_it() {
      );
  }
  
@@ -571,7 +604,7 @@ diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulka
  #[test]
  fn each_missing_feature_is_named() {
      const V11: &str = "VkPhysicalDeviceVulkan11Features";
-@@ -484,7 +540,7 @@
+@@ -484,7 +540,7 @@ fn each_missing_feature_is_named() {
      const CORE: &str = "VkPhysicalDeviceFeatures";
      const ROBUSTNESS2: &str = "VkPhysicalDeviceRobustness2FeaturesEXT";
      type Clear = fn(&mut Features);
@@ -580,22 +613,21 @@ diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulka
          (
              |f| f.vulkan12.buffer_device_address = vk::FALSE,
              feature(V12, "bufferDeviceAddress"),
-@@ -706,10 +762,6 @@
+@@ -705,10 +761,6 @@ fn each_missing_feature_is_named() {
+             |f| f.robustness2.null_descriptor = vk::FALSE,
              feature(ROBUSTNESS2, "nullDescriptor"),
          ),
-         (
+-        (
 -            |f| f.robustness2.robust_image_access2 = vk::FALSE,
 -            feature(ROBUSTNESS2, "robustImageAccess2"),
 -        ),
--        (
+         (
              |f| f.core.sampler_anisotropy = vk::FALSE,
              feature(CORE, "samplerAnisotropy"),
-         ),
-@@ -745,18 +797,6 @@
-         (
+@@ -746,18 +798,6 @@ fn each_missing_feature_is_named() {
              |f| f.core.depth_clamp = vk::FALSE,
              feature(CORE, "depthClamp"),
--        ),
+         ),
 -        (
 -            |f| f.core.shader_clip_distance = vk::FALSE,
 -            feature(CORE, "shaderClipDistance"),
@@ -607,10 +639,11 @@ diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulka
 -        (
 -            |f| f.vulkan12.shader_output_layer = vk::FALSE,
 -            feature(V12, "shaderOutputLayer"),
-         ),
+-        ),
          (
              |f| f.core.multi_viewport = vk::FALSE,
-@@ -780,7 +820,7 @@
+             feature(CORE, "multiViewport"),
+@@ -780,7 +820,7 @@ fn each_missing_feature_is_named() {
      ];
      assert_eq!(
          cases.len(),
