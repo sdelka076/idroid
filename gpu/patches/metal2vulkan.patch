@@ -359,13 +359,13 @@ diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runt
 +/// device extensions and still lack features of the 2022 roadmap, which is what Mali-G57 MC2
 +/// does -- the four below are exactly what it reported missing.
 +pub(crate) const TOLERATED: &[(&str, &str)] = &[
-+    ("VkPhysicalDeviceFeatures", "shaderClipDistance"),
++    ("VkPhysicalDeviceFeatures", "shader_clip_distance"),
 +    (
 +        "VkPhysicalDeviceFeatures",
-+        "shaderTessellationAndGeometryPointSize",
++        "shader_tessellation_and_geometry_point_size",
 +    ),
-+    ("VkPhysicalDeviceVulkan12Features", "shaderOutputLayer"),
-+    ("VkPhysicalDeviceRobustness2FeaturesEXT", "robustImageAccess2"),
++    ("VkPhysicalDeviceVulkan12Features", "shader_output_layer"),
++    ("VkPhysicalDeviceRobustness2FeaturesEXT", "robust_image_access2"),
 +];
  
  /// The features the runtime requires.
@@ -524,19 +524,19 @@ diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulka
 +    let cases: [(Clear, &str); 4] = [
 +        (
 +            |f| f.robustness2.robust_image_access2 = vk::FALSE,
-+            "robustImageAccess2",
++            "robust_image_access2",
 +        ),
 +        (
 +            |f| f.core.shader_clip_distance = vk::FALSE,
-+            "shaderClipDistance",
++            "shader_clip_distance",
 +        ),
 +        (
 +            |f| f.core.shader_tessellation_and_geometry_point_size = vk::FALSE,
-+            "shaderTessellationAndGeometryPointSize",
++            "shader_tessellation_and_geometry_point_size",
 +        ),
 +        (
 +            |f| f.vulkan12.shader_output_layer = vk::FALSE,
-+            "shaderOutputLayer",
++            "shader_output_layer",
 +        ),
 +    ];
 +    assert_eq!(
@@ -556,12 +556,12 @@ diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulka
 +        // VK_ERROR_FEATURE_NOT_PRESENT at device creation.
 +        let mut reported = capabilities.features;
 +        let bit = match name {
-+            "robustImageAccess2" => &mut reported.robustness2.robust_image_access2,
-+            "shaderClipDistance" => &mut reported.core.shader_clip_distance,
-+            "shaderTessellationAndGeometryPointSize" => {
++            "robust_image_access2" => &mut reported.robustness2.robust_image_access2,
++            "shader_clip_distance" => &mut reported.core.shader_clip_distance,
++            "shader_tessellation_and_geometry_point_size" => {
 +                &mut reported.core.shader_tessellation_and_geometry_point_size
 +            }
-+            "shaderOutputLayer" => &mut reported.vulkan12.shader_output_layer,
++            "shader_output_layer" => &mut reported.vulkan12.shader_output_layer,
 +            other => panic!("no field for {other}"),
 +        };
 +        assert_eq!(*bit, vk::FALSE, "{name} was asked of a device without it");
