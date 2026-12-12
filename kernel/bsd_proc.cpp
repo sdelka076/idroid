@@ -95,6 +95,20 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       return Sys::ok(static_cast<uint64_t>(written));
     }
     case 2: {  // PIDINFO
+      // The memory-status query comes FIRST, before any check that the pid is in the table. It is
+      // asked by launchd about a job it is ending, in the same millisecond as the exit, and the
+      // 20:19 boot shows what the order costs: the pid check below answered ESRCH before this case
+      // was ever reached, so every one of them read
+      //
+      //     192.0s ikernel: pid 1 proc_info(0x2, 0x43, 0x19, 0x1, buf, 0x18) -> errno 3
+      //
+      // and launchd wrote "failed to query memory status priority for PID 67" about a process
+      // whose status it was holding. A process that has just exited has a memory status too --
+      // zero, not suspended, not a jetsam candidate -- and that is the honest answer.
+      if (flavor == 19) {  // PROC_PIDMEMORYSTATUSINFO
+        uint8_t b[24] = {};
+        return copy_out(buf, cap, b, sizeof b);
+      }
       if (pid != self && pid != 0 && !proc::path_of(pid, nullptr, 0)) {
         // The pid is not in the table at all -- a pid that was never one here. A pid that HAS
         // exited is answered above like any other: its entry stays until its parent reaps it, and
@@ -218,25 +232,6 @@ Sys proc_info(Ctx&, const uint64_t* a) {
         }
         case 20: {  // PROC_PIDCOALITIONINFO: resource and jetsam coalition ids, then reserved
           uint64_t b[5] = {1, 2, 0, 0, 0};
-          return copy_out(buf, cap, b, sizeof b);
-        }
-        case 19: {  // PROC_PIDMEMORYSTATUSINFO: how much memory a process may use and may keep
-          // This is the query behind the line launchd writes about every job it ends, and it was
-          // answered ENOTSUP. In the 20:04 boot the two go together every time, 4 ms apart:
-          //
-          //     188.1s ikernel: pid 1 proc_info(0x2, 0x47, 0x19, 0x1, buf, 0x18) -> errno 3
-          //     188.2s (user/501/com.apple.PerfPowerServicesExtended [71]) <Warning>:
-          //            failed to query memory status priority for PID 71: Result too large (34)
-          //
-          // -- and the errno launchd prints is not even this one (it reports whatever is left in
-          // errno, which is why the same failure reads 2, 3, 34 and 45 in different boots).
-          //
-          // The flags and the two limits: a process here is not suspended, is not a jetsam
-          // candidate, and its limits are the ones a phone gives a foreground app.
-          uint8_t b[24] = {};
-          const uint64_t limit = 0;  // "unlimited": the kernel does not enforce one
-          memcpy(b + 0, &limit, 8);
-          memcpy(b + 8, &limit, 8);
           return copy_out(buf, cap, b, sizeof b);
         }
         default:
