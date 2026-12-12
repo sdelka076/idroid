@@ -24,6 +24,7 @@ enum class PAuthKind : uint8_t {
   kBranchLink,  // BLRAA*
   kPacga,       // the one PAC with a software fallback
   kHint,        // a HINT: PACIA1716/AUTIA1716 and the like, NOP with the keys off
+  kLdra,        // LDRA: a load that authenticates the pointer it read, so a plain load here
 };
 
 struct PAuthInstruction {
@@ -31,6 +32,10 @@ struct PAuthInstruction {
   unsigned rd = 0;
   unsigned rn = 0;
   unsigned rm = 0;
+  // LDRA only: its addressing, so the emulation can perform the load itself.
+  int64_t offset = 0;      // the signed imm10, already scaled by 8
+  int32_t writeback = 0;   // 0 = the offset form, 1 = the form that writes the base back
+  bool sign_data = false;  // LDRAB (key B) rather than LDRAA (key A): the keys are off either way
 };
 
 // When address-authentication keys are disabled (the mode ikernel requests), PAC/AUT and
@@ -97,6 +102,43 @@ inline bool decode_pauth(uint32_t instruction, PAuthInstruction* decoded) {
       decoded->rd = instruction & 31;
       decoded->rn = (instruction >> 5) & 31;
       decoded->rm = (instruction >> 16) & 31;
+    }
+    return true;
+  }
+
+  // LDRA: a 64-bit load that authenticates the pointer it has just read, so that a signed
+  // pointer cannot be used before this instruction loaded it. The encoding is ARM's
+  // "load/store register (pointer authentication)", and its immediate is not contiguous:
+  //
+  //   11 111 0 00 m:1 s . 1 ......... w:1 1 rn:5 rt:5
+  //   31:26     25 24:23   21 20  19:12       11 10
+  //
+  //   bits 31:24 = 11111000; bit 23 = m (key B over A); bit 22 = imm[9]; bit 21 = 1;
+  //   bits 20:12 = imm[8:0]; bit 11 = w (write the computed address back); bit 10 = 1.
+  //
+  // (Field map from QEMU's target/arm/tcg/a64.decode, verified against every ldraa/ldrab
+  // word capstone will decode. Neither capstone nor keystone decodes this form, and that is
+  // why it was missing here.)
+  //
+  // Missing, this was a boot-ender: powerd, containermanagerd, UserEventAgent and bluetoothd
+  // took SIGILL at f8205d2a (ldraa x10, [x9, #0x28]!) inside libc++abi, which reads a
+  // thread's saved state back through this instruction. With the address keys off
+  // (thread_prepare) the authentication is the identity, so it is a plain load -- but only
+  // if something performs it. An encoding the kernel does not know is not an unknown
+  // instruction to the guest: it is a dead daemon.
+  if ((instruction & 0xFF000000u) == 0xF8000000u && ((instruction >> 21) & 1u) == 1 &&
+      ((instruction >> 10) & 1u) == 1) {
+    if (decoded) {
+      const uint32_t imm = (((instruction >> 22) & 1u) << 9) | ((instruction >> 12) & 0x1FFu);
+      const int64_t signedImm =
+          (imm & 0x200u) ? static_cast<int64_t>(imm) - 0x400 : static_cast<int64_t>(imm);
+      decoded->kind = PAuthKind::kLdra;
+      decoded->rd = instruction & 31;
+      decoded->rn = (instruction >> 5) & 31;
+      decoded->rm = 0;
+      decoded->offset = signedImm * 8;
+      decoded->writeback = ((instruction >> 11) & 1u) ? 1 : 0;
+      decoded->sign_data = ((instruction >> 23) & 1u) != 0;
     }
     return true;
   }

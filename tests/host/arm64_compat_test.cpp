@@ -117,6 +117,25 @@ int main() {
   // ISB (0xD5033FDF) has op1 = 3: a barrier, not a HINT, and not for this decoder.
   ok &= expect(!decode_pauth(0xD5033FDFu, &pauth), "reject ISB (a barrier, not a HINT)");
   // A load/compare must never be taken for a hint (the mask requires bits 31:12 and 4:0).
+  // LDRA. The first word is real code: 0xF8205D2A is the instruction powerd,
+  // containermanagerd, UserEventAgent and bluetoothd took SIGILL on at 10:56.
+  ok &= expect(decode_pauth(0xF8205D2Au, &pauth) && pauth.kind == PAuthKind::kLdra &&
+                   pauth.rd == 10 && pauth.rn == 9 && pauth.offset == 40 && pauth.writeback == 1 &&
+                   !pauth.sign_data,
+               "ldraa x10, [x9, #0x28]!: writes the base back, +40, key A");
+  ok &= expect(decode_pauth(0xF87FCF8Eu, &pauth) && pauth.kind == PAuthKind::kLdra &&
+                   pauth.rd == 14 && pauth.rn == 28 && pauth.offset == -32 && pauth.writeback == 1,
+               "ldraa x14, [x28, #-0x20]!: a negative offset");
+  ok &= expect(decode_pauth(0xF8E96431u, &pauth) && pauth.kind == PAuthKind::kLdra &&
+                   pauth.rd == 17 && pauth.rn == 1 && pauth.offset == -2896 && pauth.writeback == 0 &&
+                   pauth.sign_data,
+               "ldrab x17, [x1, #-0xb50]: key B, no writeback");
+  ok &= expect(decode_pauth(0xF83815F5u, &pauth) && pauth.kind == PAuthKind::kLdra &&
+                   pauth.offset == 3080 && pauth.writeback == 0,
+               "ldraa x21, [x15, #0xc08]: bit 9 of the immediate is part of the offset");
+  ok &= expect(!decode_pauth(0xF820012Au, &pauth), "reject LDADD from the same space (bit 10 clear)");
+  ok &= expect(!decode_pauth(0xF9000000u, &pauth), "reject STR (bit 21 clear)");
+
   ok &= expect(!decode_pauth(0xF9400000u, &pauth), "reject LDR (a load)");
   ok &= expect(!decode_pauth(0xD65F03C0u, &pauth), "reject RET (not a PAC form)");
 

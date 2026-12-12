@@ -668,6 +668,34 @@ bool emulate_pauth(ucontext_t* uc) {
       // A HINT (PACIA1716 and the like): nothing to do with the keys off.
       m.pc += 4;
       return true;
+    case arm64_compat::PAuthKind::kLdra: {
+      // LDRA: a load the host's CPU does not know (this phone has no FEAT_PAuth), so it is
+      // performed here. With the address keys off, the authentication it would apply is the
+      // identity, and the value the guest gets is exactly the one in its memory -- masking or
+      // normalising the pointer would hand back something the hardware never would.
+      //
+      // This is what killed powerd, containermanagerd, UserEventAgent and bluetoothd at
+      // 10:56: libc++abi reads a thread's saved state back through ldraa, so a daemon that
+      // reached abort() took SIGILL a few instructions in and the log lost the reason it had
+      // aborted. (What launchd then asserted over is its own question and this does not
+      // answer it.)
+      const uint64_t base = pauth.rn == 31 ? m.sp : m.regs[pauth.rn];
+      const uint64_t address = base + static_cast<uint64_t>(pauth.offset);
+      uint64_t loaded = 0;
+      if (!read_guest(address, &loaded, sizeof loaded)) {
+        // The load itself would have faulted. Report it as the guest's own fault rather than
+        // invent a value for a pointer that is not there.
+        return false;
+      }
+      if (pauth.rd != 31) m.regs[pauth.rd] = loaded;
+      // Rn = 31 is SP in this encoding, and writing x31 would write nothing.
+      if (pauth.writeback) {
+        if (pauth.rn == 31) m.sp = address;
+        else m.regs[pauth.rn] = address;
+      }
+      m.pc += 4;
+      return true;
+    }
     case arm64_compat::PAuthKind::kNone:
       return false;
   }
