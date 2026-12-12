@@ -175,6 +175,12 @@ void dispatch(ucontext_t* uc) {
     x[0] = r.v0;
     x[1] = r.v1;
     uc->uc_mcontext.pstate &= ~kCarry;
+    // The host's errno is this kernel's, not the guest's: anything that failed here (an open of a
+    // file that is not there, a read that ran off the end) leaves it set, and a guest library that
+    // reads errno after a call that succeeded then reports a failure that never happened. That is
+    // exactly how launchd's "failed to query memory status priority ... (2)" carried a different
+    // number in every boot. Cleared on success, so what a guest reads is what its own call did.
+    errno = 0;
   }
 }
 

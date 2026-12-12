@@ -220,6 +220,25 @@ Sys proc_info(Ctx&, const uint64_t* a) {
           uint64_t b[5] = {1, 2, 0, 0, 0};
           return copy_out(buf, cap, b, sizeof b);
         }
+        case 19: {  // PROC_PIDMEMORYSTATUSINFO: how much memory a process may use and may keep
+          // This is the query behind the line launchd writes about every job it ends, and it was
+          // answered ENOTSUP. In the 20:04 boot the two go together every time, 4 ms apart:
+          //
+          //     188.1s ikernel: pid 1 proc_info(0x2, 0x47, 0x19, 0x1, buf, 0x18) -> errno 3
+          //     188.2s (user/501/com.apple.PerfPowerServicesExtended [71]) <Warning>:
+          //            failed to query memory status priority for PID 71: Result too large (34)
+          //
+          // -- and the errno launchd prints is not even this one (it reports whatever is left in
+          // errno, which is why the same failure reads 2, 3, 34 and 45 in different boots).
+          //
+          // The flags and the two limits: a process here is not suspended, is not a jetsam
+          // candidate, and its limits are the ones a phone gives a foreground app.
+          uint8_t b[24] = {};
+          const uint64_t limit = 0;  // "unlimited": the kernel does not enforce one
+          memcpy(b + 0, &limit, 8);
+          memcpy(b + 8, &limit, 8);
+          return copy_out(buf, cap, b, sizeof b);
+        }
         default:
           if (flavor == 24 || flavor == 25) return Sys::fail(d::ESRCH_);  // no exit reason yet
           ILOG(kMissing, "proc_info pidinfo flavor %d", flavor);
