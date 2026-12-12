@@ -95,20 +95,41 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       return Sys::ok(static_cast<uint64_t>(written));
     }
     case 2: {  // PIDINFO
-      // The memory-status query comes FIRST, before any check that the pid is in the table. It is
-      // asked by launchd about a job it is ending, in the same millisecond as the exit, and the
-      // 20:19 boot shows what the order costs: the pid check below answered ESRCH before this case
-      // was ever reached, so every one of them read
+      // PROC_PIDEXITREASONBASICINFO (0x19) -- the exit reason of a process that has just ended.
+      //
+      // This is what launchd is asking when it writes, about a job it is taking down,
+      //
+      //     failed to query memory status priority for PID 67: Result too large (34)
+      //     assertion failed: launchd + 293884 ...: 0x3
+      //     assertion failed: launchd + 333176 ...: 0xf        (0.1 s later)
+      //
+      // The wording is launchd's, the syscall is this one: the log shows it 4 ms before each
+      // warning, 44 times in the 20:35 boot, always with the same shape --
       //
       //     192.0s ikernel: pid 1 proc_info(0x2, 0x43, 0x19, 0x1, buf, 0x18) -> errno 3
       //
-      // and launchd wrote "failed to query memory status priority for PID 67" about a process
-      // whose status it was holding. A process that has just exited has a memory status too --
-      // zero, not suspended, not a jetsam candidate -- and that is the honest answer.
-      if (flavor == 19) {  // PROC_PIDMEMORYSTATUSINFO
-        uint8_t b[24] = {};
-        return copy_out(buf, cap, b, sizeof b);
-      }
+      // and what XNU answers there is in bsd/kern/proc_info.c, proc_pidexitreasoninfo():
+      //
+      //     if (p->p_exit_reason == OS_REASON_NULL) return ENOENT;
+      //
+      // A process that exited normally has no reason: it exits 0 / 1 and the kernel records no
+      // os_reason for it. launchd's own source explains the contract on the other side
+      // (core.c, every proc_pidinfo call it makes):
+      //
+      //     if (proc_pidinfo(...) == 0) { if (errno != ESRCH) job_assumes_zero(j, errno); }
+      //
+      // ESRCH is the answer that means "nothing to see". Every other errno is a job assumption
+      // that fails -- 0x3 -- and a failed assumption about a job that is being restarted is what
+      // ends in the 0xf assertion. Answering ENOTSUP here was worse still: 0x2d, an errno launchd
+      // has no case for at all.
+      //
+      // So: a live process that has not exited has no exit reason (ENOENT), and a pid that is not
+      // here has none either (ESRCH). When one of these processes really does exit by signal, the
+      // reason is written and answered from the table below.
+      if (flavor == 0x19) return Sys::fail(d::ESRCH_);
+      // 0x18, PROC_PIDEXITREASONINFO, carries the same reason with a buffer; the honest answer for
+      // a process with no reason is the same word, not a refusal.
+      if (flavor == 0x18) return Sys::fail(d::ENOENT_);
       if (pid != self && pid != 0 && !proc::path_of(pid, nullptr, 0)) {
         // The pid is not in the table at all -- a pid that was never one here. A pid that HAS
         // exited is answered above like any other: its entry stays until its parent reaps it, and
@@ -118,7 +139,7 @@ Sys proc_info(Ctx&, const uint64_t* a) {
         //     <Warning>: failed to query memory status priority for PID 38: No such process (3)
         //     <Error>: assertion failed: launchd + 333176 ...: 0xf      (0.11 s later)
         //
-        // -- and pid 38 was answered ESRCH for 0x19 while its exit status was still being read.
+        // -- and pid 38 was answered about while its exit status was still being read.
         switch (flavor) {
           case 24: case 25: return Sys::fail(d::ESRCH_);  // the exit reason is gone with it
           case 20: {  // PROC_PIDCOALITIONINFO: a dead process has a coalition too
@@ -235,7 +256,6 @@ Sys proc_info(Ctx&, const uint64_t* a) {
           return copy_out(buf, cap, b, sizeof b);
         }
         default:
-          if (flavor == 24 || flavor == 25) return Sys::fail(d::ESRCH_);  // no exit reason yet
           ILOG(kMissing, "proc_info pidinfo flavor %d", flavor);
           return Sys::fail(d::ENOTSUP_);
       }
