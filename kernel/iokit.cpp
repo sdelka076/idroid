@@ -468,6 +468,61 @@ void add_accelerator() {
   g_nodes.push_back(std::move(n));
 }
 
+// The Bluetooth controller, as bluetoothd finds it: an IOKit match on IONameMatch
+// "marconi-bt". There is no Bluetooth radio on a phone that is not one, so this used to
+// answer nothing, and the shape of what follows is in every log in this repository:
+//
+//     4.5s  IOKit match <dict><key>IONameMatch</key><string>marconi-bt</string></dict> -> 0
+//     ...   (user/501/com.apple.bluetoothd [38]) <Notice>: exited due to exit(1), ran for 0ms
+//     ...   (user/501) <Notice>: pending spawn, service not yet quiesced: com.apple.bluetoothd
+//     ...   <Notice>: internal event: WILL_SPAWN, code = 0        (the same job again)
+//
+// bluetoothd exits 1 the moment it has no controller, launchd starts it again at once,
+// and it is that restart of a job that keeps failing which ends in
+//
+//     <Error>: assertion failed: 22G100: launchd + 333176 ...: 0xf
+//
+// 0.1 s after the second spawn in every boot this build has ever made (160.9 s, 161.0 s,
+// 188.2 s, 192.0 s -- the moment the retry lands, not a moment the kernel chose).
+//
+// So a controller is published: the node bluetoothd's match looks for, under the device
+// tree along the path macOS publishes AppleBluetoothModule on. It reports the phone's own
+// radio as absent from the guest's point of view -- no address, no firmware, no transport
+// -- which is honest, and is what lets bluetoothd come up and stay up.
+void add_bluetooth() {
+  if (g_dt_root < 0) return;
+  uint64_t top = 0;
+  for (size_t i = 0; i < g_nodes.size(); ++i)
+    if (g_nodes[i].id > top) top = g_nodes[i].id;
+  auto str = [](const char* s) {
+    Value v;
+    v.t = Value::kString;
+    v.s = s;
+    return v;
+  };
+  Node n;
+  n.name = "marconi-bt";
+  n.cls = "AppleMarconiBT";
+  n.chain = {"AppleMarconiBT", "IOBluetoothHostController", "IOService", "IORegistryEntry",
+             "OSObject"};
+  n.id = top + 1;
+  n.planes = 1;
+  n.props.t = Value::kDict;
+  n.props.dict = {{"IOClass", str("AppleMarconiBT")},
+                  {"IOProviderClass", str("IOResources")},
+                  {"IONameMatch", str("marconi-bt")},
+                  {"IOProbeScore", [] {
+                     Value v;
+                     v.t = Value::kNumber;
+                     v.num = 1000;
+                     return v;
+                   }()}};
+  n.parent = g_dt_root;
+  g_nodes[g_dt_root].children.push_back(static_cast<int>(g_nodes.size()));
+  g_nodes.push_back(std::move(n));
+  ILOG(kLoad, "IOKit: bluetooth controller published");
+}
+
 void load() {
   if (g_loaded) return;
   g_loaded = true;
@@ -491,6 +546,7 @@ void load() {
   if (!BinParser(buf.data(), buf.size()).parse(&root)) fatal("IOKit registry: bad file");
   add_node(root, -1);
   add_accelerator();
+  add_bluetooth();
   ILOG(kLoad, "IOKit registry: %zu nodes", g_nodes.size());
 }
 
