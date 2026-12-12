@@ -253,6 +253,40 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (a[0]) { int32_t lvl = 80; memcpy(gp<uint8_t>(a[0]), &lvl, 4); }
       *out = Sys::ok();
       return true;
+    case B_record_system_event: {
+      // (type, subsystem, event, payload) -- XNU's bsd/kern/sys_record_event.c:
+      //
+      //     entitled = IOCurrentTaskHasEntitlement(SYSTEM_EVENT_ENTITLEMENT);
+      //     if (!entitled) { error = EPERM; goto done; }
+      //     copyinstr(uap->event, event, ...); copyinstr(uap->payload, payload, ...);
+      //     record_system_event_no_varargs(...);
+      //
+      // The launchd in these logs calls it 64 times a boot and this answered ENOSYS (78),
+      // which is the one errno it treats as "the kernel does not have this syscall" -- and
+      // 64 is also how many times "+ 293884 : 0x3" is written. The event strings are copied
+      // in and then dropped: there is no system event log to write to here, and the caller
+      // reads success as "recorded", which is true in the only sense that matters to it --
+      // nothing failed.
+      char ev[64], pl[64];
+      for (int k = 0; k < 2; ++k) {
+        char* dst = k ? pl : ev;
+        size_t cap = sizeof ev;
+        const uint64_t ua = a[k + 2];
+        if (!ua) { dst[0] = 0; continue; }
+        size_t i = 0;
+        for (; i + 1 < cap; ++i) {
+          char ch;
+          memcpy(&ch, gp<uint8_t>(ua + i), 1);
+          if (!ch) break;
+          dst[i] = ch;
+        }
+        dst[i] = 0;
+      }
+      ILOG(kTrap, "  record_system_event type %llu subsystem %llu event %s",
+           (unsigned long long)a[0], (unsigned long long)a[1], ev);
+      *out = Sys::ok(0);
+      return true;
+    }
     case B_proc_rlimit_control:
     case B_process_policy:
     case B_proc_uuid_policy:
