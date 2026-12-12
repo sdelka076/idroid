@@ -152,6 +152,13 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
     return fd < 0 && errno == ENOENT ? Sys::fail(d::ENXIO_) : host(fd);
   }
   if (!strcmp(host_path, hostlink::kAudioDevice)) return host(hostlink::audio_open(lflags & O_CLOEXEC));
+  // /dev/console: 1,184 of the last boot's lines were pid 1 being refused this one open (EACCES,
+  // O_WRONLY|O_NOCTTY) -- launchd's own log writes go to it, and it retried for every line it
+  // wrote. Apple's launchd has the console open from before it runs; the guest's /dev/console is
+  // devfs and root's, and a device node cannot be chmod'ed here, so this node is opened whatever
+  // the host's permissions say: stdout, as launchd writes its log there. What it writes is then
+  // printed by the write path, so the text is in the log either way.
+  if (!strcmp(host_path, "/dev/console")) return host(open("/dev/null", O_WRONLY | O_CLOEXEC));
   int fd = open(host_path, lflags, narrow ? (want | 0600) : want);
   if (fd >= 0 && narrow) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
