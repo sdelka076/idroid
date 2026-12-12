@@ -140,7 +140,15 @@ Sys persona_call(const uint64_t* a) {
   int32_t about = proc::self_pid();
   if (op == 6 && a[3]) memcpy(&about, gp<uint8_t>(a[3]), 4);
   if (op == 10 && a[3]) memcpy(&about, gp<uint8_t>(a[3]) + 20, 4);
+  // pid 0 is "the caller", the way kpersona_pidinfo's callers use it: the kernel reads the pid
+  // the caller passes, and launchd passes 0 for itself.
+  if (about == 0) about = proc::self_pid();
   uint32_t current = proc::persona_of_pid(about);
+  // A process that has adopted no persona still runs under the default one (1000, "mobile"),
+  // which is what the kernel means by a proc's persona when nobody set one: kpersona_pidinfo
+  // answers the default rather than ESRCH. Every process here is in it.
+  constexpr uint32_t kDefaultPersona = 1000;
+  if (current == proc::kNoPersona) current = kDefaultPersona;
   shm::Hold h(t->lock);
   auto id_of = [&](int i) { uint32_t v; memcpy(&v, t->info[i] + 4, 4); return v; };
   auto type_of = [&](int i) { int32_t v; memcpy(&v, t->info[i] + 8, 4); return v; };
