@@ -217,7 +217,13 @@ final class ConsoleLog {
             return file;
         }
 
-        /** Stops at a bound: a boot that runs for days must not fill the phone. */
+        /**
+         * A bound, but not the end: past MAX the file moves to "<name>-2.log" and this one
+         * starts again with a header that says where the part before it went. Stopping here
+         * (the old behaviour) left the reader with "# (log stopped at 2 MB)" and nothing
+         * after it -- a boot that was still running read as one that had ended, which is the
+         * same lie the fixed filename told.
+         */
         // Seconds since the boot started. The file had a wall clock and no elapsed time, and a
         // reader could not tell a boot that took three minutes from one that took three hours.
         // Seconds since the log started: a reader could not tell a boot of three minutes from
@@ -230,22 +236,82 @@ final class ConsoleLog {
 
         static synchronized void write(String line) {
             if (writer == null) return;
-            try {
-                if (file.length() > MAX) {
-                    writer.write("# (log stopped at " + (MAX >> 20) + " MB)\n");
-                    writer.flush();
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                try {
+                    // Is this part at its bound? Then it ends here and the line goes to the
+                    // next part: the line is never dropped, and the file never stops at a
+                    // sentence like "# (log stopped at 2 MB)" while the boot goes on.
+                    if (file.isFile() && file.length() > MAX && rotate()) continue;
+                    writer.write(String.format(java.util.Locale.ROOT, "%6.1fs ",
+                            (System.nanoTime() - startedNanos) / 1e9));
+                    writer.write(CLOCK.format(new java.util.Date()));
+                    writer.write(' ');
+                    writer.write(line);
+                    writer.write("\n");
+                    writer.flush();     // a crash loses nothing that was said before it
+                    return;
+                } catch (java.io.IOException e) {
                     writer = null;
                     return;
                 }
-                writer.write(String.format(java.util.Locale.ROOT, "%6.1fs ",
-                        (System.nanoTime() - startedNanos) / 1e9));
-                writer.write(CLOCK.format(new java.util.Date()));
-                writer.write(' ');
-                writer.write(line);
-                writer.write("\n");
-                writer.flush();     // a crash loses nothing that was said before it
+            }
+        }
+
+        /**
+         * Ends the part that is open and starts the next one: the part becomes "<name>.partN.log"
+         * and a new file takes its place, with a header that says which part came before. False
+         * where the file cannot move (then this part goes on, past its bound, rather than
+         * losing the line).
+         */
+        private static boolean rotate() {
+            java.io.File next = partOf(file, 2);
+            for (int guard = 0; next.isFile() && guard < 100; ++guard) next = partOf(file, partNumber(next) + 1);
+            if (!file.renameTo(next)) return false;
+            try {
+                writer.close();
+            } catch (java.io.IOException ignored) {
+                // the part is closed or not; the next one opens either way
+            }
+            writer = null;
+            java.io.File part = file;
+            try {
+                writer = new java.io.OutputStreamWriter(new java.io.FileOutputStream(part, false), "UTF-8");
+                writer.write("# iDroid log: the part after " + next.getName() + " (this boot went on)\n");
+                writer.write("# " + new java.util.Date() + "\n");
+                writer.write("# (the part before is " + next.getName() + ", which ended at "
+                        + (MAX >> 20) + " MB)\n");
+                writer.flush();
+                return true;
             } catch (java.io.IOException e) {
                 writer = null;
+                return false;
+            }
+        }
+
+        /**
+         * "idroid-2026-12-12_09-52-08.log" -> "idroid-2026-12-12_09-52-08.part2.log". The part
+         * number is a suffix of its own and is never the last number of the name: the name
+         * already ends in "-08" (seconds), and reading that as a part number put a
+         * continuation in "idroid-...-09-52-2.log", a file whose name no longer says which
+         * boot it belongs to.
+         */
+        private static java.io.File partOf(java.io.File f, int n) {
+            String name = f.getName();
+            String base = name.endsWith(".log") ? name.substring(0, name.length() - 4) : name;
+            int part = base.lastIndexOf(".part");
+            if (part > 0) base = base.substring(0, part);
+            return new java.io.File(f.getParentFile(), base + ".part" + n + ".log");
+        }
+
+        private static int partNumber(java.io.File f) {
+            String name = f.getName();
+            int part = name.lastIndexOf(".part");
+            if (part < 0) return 1;
+            int dot = name.indexOf('.', part + 5);
+            try {
+                return Integer.parseInt(name.substring(part + 5, dot < 0 ? name.length() : dot));
+            } catch (RuntimeException x) {
+                return 1;
             }
         }
 

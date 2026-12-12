@@ -184,6 +184,36 @@ public final class ConsoleLogTest {
                 kf.kernelInsn() != null && kf.kernelInsn().contains("insn d53b4220"),
                 String.valueOf(kf.kernelInsn()));
 
+        // A log past its size bound keeps going instead of stopping: the old behaviour ended a
+        // live boot's log at "# (log stopped at 2 MB)", which read as a boot that had ended
+        // (it had not: that app ran another ten minutes). The full part moves aside to
+        // "<name>.part2.log" and this name carries on with a header that says where it came
+        // from, so nothing a boot said is lost and nothing reads as the end.
+        File rot = new File(dir, "idroid-2026-12-12_09-52-08.log");
+        File rot2 = new File(dir, "idroid-2026-12-12_09-52-08.part2.log");
+        rot.delete();
+        rot2.delete();
+        ConsoleLog.LogFile.startAt(rot, "rotation");
+        StringBuilder bulk = new StringBuilder();
+        for (int i = 0; i < 260000; i++) bulk.append("a line of the boot before the bound ").append(i).append('\n');
+        ConsoleLog.LogFile.write(bulk.toString());
+        ConsoleLog.LogFile.write("a line after the bound\n");
+        ConsoleLog.LogFile.stop();
+        String part1 = rot2.isFile()
+                ? new String(java.nio.file.Files.readAllBytes(rot2.toPath()), StandardCharsets.UTF_8) : "";
+        String part2 = rot.isFile()
+                ? new String(java.nio.file.Files.readAllBytes(rot.toPath()), StandardCharsets.UTF_8) : "";
+        check("rotation: the full part keeps the boot's lines", part1.contains("a line of the boot before the bound 259999"),
+                rot2.getName() + " " + part1.length() + " bytes");
+        check("rotation: the line after the bound is not lost", part2.contains("a line after the bound"),
+                rot.getName() + " " + part2.length() + " bytes");
+        check("rotation: the continuation says where it came from",
+                part2.contains("the part after") && part2.contains("part2.log"),
+                part2.lines().filter(l -> l.startsWith("#")).findFirst().orElse(""));
+        check("rotation: the part number is a suffix, not the name's last number",
+                rot2.isFile() && rot.getName().equals("idroid-2026-12-12_09-52-08.log"),
+                rot2.getName());
+
         System.out.println(checks + " checks, " + failures + " failures");
         if (failures > 0) System.exit(1);
     }
