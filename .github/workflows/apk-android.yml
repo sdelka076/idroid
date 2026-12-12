@@ -51,12 +51,18 @@ jobs:
           set -euo pipefail
           P=gpu/prebuilt
           want="$(cat "$P/hashes.txt" 2>/dev/null || echo none)"
-          now="$(sha256sum gpu/host/gpu-host.cpp gpu/env.sh scripts/build-gpu.sh \
-                  | sha256sum | cut -d' ' -f1) $(git rev-parse HEAD:gpu/patches 2>/dev/null || echo none)"
-          have_any=$(ls "$P"/*.so "$P"/reims-vgpu-compile 2>/dev/null | wc -l)
+          now="$(scripts/gpu-prebuilt-hash.sh)"
+          # The three by name, not by glob: an unmatched glob under `pipefail` made this step
+          # exit 2 on its first run and cost that build its GPU host.
+          have=0
+          for f in gpu-host libreims_vgpu.so reims-vgpu-compile; do
+            if [ -f "$P/$f" ]; then have=$((have + 1)); fi
+          done
           echo "now:      $now"
           echo "recorded: $want"
-          if [ "$have_any" -eq 3 ] && [ "$want" = "$now" ] && [ "${{ github.event.inputs.rebuild || 'no' }}" != "yes" ]; then
+          echo "present:  $have of 3"
+          if [ "$have" -eq 3 ] && [ "$want" = "$now" ] \
+             && [ "${{ github.event.inputs.rebuild || 'false' }}" != "true" ]; then
             echo "ready=no-build" >> "$GITHUB_OUTPUT"   # the files are here and current
             echo "the prebuilts are current: the GPU job is skipped"
           else
@@ -138,7 +144,13 @@ jobs:
           cp build/gpu/host/bin/reims-vgpu-compile build/gpu-out/reims-vgpu-compile
           cp build/gpu/host/lib/libreims_vgpu.so build/gpu-out/libreims_vgpu.so
           cp build/gpu/host/bin/record-device build/gpu-out/record-device
-          sha256sum build/gpu-out/* | tee build/gpu-out/SHA256SUMS
+          # What these were built from, beside them: committing this file is the update, and
+          # gpu-prebuilt compares it byte for byte with the same script's output later.
+          scripts/gpu-prebuilt-hash.sh > build/gpu-out/hashes.txt
+          cat build/gpu-out/hashes.txt
+          sha256sum build/gpu-out/gpu-host build/gpu-out/reims-vgpu-compile \
+                    build/gpu-out/libreims_vgpu.so build/gpu-out/record-device \
+            | tee build/gpu-out/SHA256SUMS
           ls -l build/gpu-out
 
       - uses: actions/upload-artifact@v7
@@ -166,9 +178,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The GPU path's host, built on a runner without Xcode (the job above). Absent when
-      # that job failed: the APK then says so in the guide instead of carrying a host that
-      # was not built.
       # The GPU's host: from the tree (gpu/prebuilt, the usual case -- it is the same bytes
       # every build) or from gpu-host above, when that job had to make them.
       - name: The GPU's host
@@ -185,9 +194,15 @@ jobs:
           mkdir -p build/gpu-out
           P=gpu/prebuilt
           for f in gpu-host libreims_vgpu.so reims-vgpu-compile record-device; do
-            if [ -f "$P/$f" ]; then cp "$P/$f" build/gpu-out/; fi
+            if [ -f "$P/$f" ]; then
+              cp "$P/$f" build/gpu-out/
+            else
+              echo "::error title=no GPU host::gpu/$f is not in the tree and the GPU job did not build it"
+              missing=1
+            fi
           done
           ls -l build/gpu-out
+          [ -z "${missing:-}" ] || exit 1
           sha256sum build/gpu-out/* 2>/dev/null || true
 
       # The Mac's three: the `ios-parts` release the Mac workflow (iOS parts (Mac)) uploads to.
@@ -389,11 +404,11 @@ jobs:
           ! grep -q 'no Go: the app cannot prepare a downloaded firmware' build/apk-android.log
           unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libikernel.so'
           unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libfwprep.so'
-          # The GPU's host, when the job above built it: in the package, with its library.
-          if [ -f build/gpu/host/bin/gpu-host ]; then
-            unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libgpuhost.so'
-            unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libreims_vgpu.so'
-          fi
+          # The GPU's host: in the package, with its library. Required, not conditional -- on
+          # 2be004d this check was `if [ -f ... ]` and passed while the host was absent, so a
+          # green APK drew on the CPU with nothing in the run saying so.
+          unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libgpuhost.so'
+          unzip -l build/apk/idroid.apk | grep -q 'lib/arm64-v8a/libreims_vgpu.so'
           # The Mac's three, once the Mac job has built them: sound, IPA installs, and the
           # driver iOS needs for the GPU. Absent, the APK says so in the guide instead.
           if [ -d build/guest-audio/iDroidAudio.driver ]; then
