@@ -120,8 +120,6 @@ jobs:
           cp build/gpu/host/bin/reims-vgpu-compile build/gpu-out/reims-vgpu-compile
           cp build/gpu/host/lib/libreims_vgpu.so build/gpu-out/libreims_vgpu.so
           cp build/gpu/host/bin/record-device build/gpu-out/record-device
-          # What these were built from, beside them, so the cache contents can be named.
-          cat build/gpu-out/hashes.txt
           sha256sum build/gpu-out/gpu-host build/gpu-out/reims-vgpu-compile \
                     build/gpu-out/libreims_vgpu.so build/gpu-out/record-device \
             | tee build/gpu-out/SHA256SUMS
@@ -167,9 +165,11 @@ jobs:
         run: |
           mkdir -p build/gpu-out
           P=gpu/prebuilt
+          n=0
           for f in gpu-host libreims_vgpu.so reims-vgpu-compile record-device; do
-            if [ -f "$P/$f" ]; then cp "$P/$f" build/gpu-out/; fi
+            if [ -f "$P/$f" ]; then cp "$P/$f" build/gpu-out/; n=$((n + 1)); fi
           done
+          echo "$n of 4 taken from $P (the usual case is 0: the job above has them)"
           ls -l build/gpu-out
           # Not fatal on purpose: an installable APK beats none, and the Mac job's parts are
           # missing in the same way. But said out loud, in the run summary, so a green run
