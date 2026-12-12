@@ -74,17 +74,16 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       return copy_out(buf, cap, &p, 4);
     }
     case 2: {  // PIDINFO
-      // A gone process is answered as one: 24 and 25 (the exit reason) say ESRCH, everything else
-      // says what kind of thing it is not. This used to refuse every query about another pid with
-      // ESRCH, and the last second of the 18:46 boot reads:
-      //
-      //     coalition_info(0x2, ...) -> errno 45      (ENOTSUP)
-      //     proc_info(0x2, 0x26 /*38*/, 0x19, ...) -> errno 3
-      //     abort_with_payload ... launchd + 333176 : 0xf
-      //
-      // -- launchd asking about pid 38 (bluetoothd, just gone) and being told the pid does not
-      // exist, which is the same answer it gets for a name that was never registered.
-      if (pid != self && pid != 0) {
+      if (pid != self && pid != 0 && !proc::path_of(pid, nullptr, 0)) {
+        // The pid is not in the table at all -- a pid that was never one here. A pid that HAS
+        // exited is answered above like any other: its entry stays until its parent reaps it, and
+        // XNU answers queries about a zombie as well. Refusing an exited pid is what made launchd
+        // log, about a job it had just restarted,
+        //
+        //     <Warning>: failed to query memory status priority for PID 38: No such process (3)
+        //     <Error>: assertion failed: launchd + 333176 ...: 0xf      (0.11 s later)
+        //
+        // -- and pid 38 was answered ESRCH for 0x19 while its exit status was still being read.
         switch (flavor) {
           case 24: case 25: return Sys::fail(d::ESRCH_);  // the exit reason is gone with it
           case 20: {  // PROC_PIDCOALITIONINFO: a dead process has a coalition too
