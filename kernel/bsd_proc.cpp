@@ -123,10 +123,23 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       // ends in the 0xf assertion. Answering ENOTSUP here was worse still: 0x2d, an errno launchd
       // has no case for at all.
       //
-      // So: a live process that has not exited has no exit reason (ENOENT), and a pid that is not
-      // here has none either (ESRCH). When one of these processes really does exit by signal, the
-      // reason is written and answered from the table below.
-      if (flavor == 0x19) return Sys::fail(d::ESRCH_);
+      // So: a live process that has not exited has no exit reason, and a pid that is not here
+      // is answered above. When one of these processes really does exit by signal, the reason is
+      // written and answered from the table below.
+      //
+      // Both exit-reason flavors answer ENOENT for a process with no reason, which is the
+      // answer XNU gives and the one launchd is written for. 0x19 answering ESRCH was the 0x3
+      // in the 3d3684c boot: launchd's reader is
+      //
+      //     if (proc_pidinfo(pid, PROC_PIDEXITREASONBASICINFO, 1, buf, 24) != 24 &&
+      //         errno != ENOENT && errno)
+      //         os_assumes_log();
+      //
+      // -- it forgives ENOENT and nothing else, and the 0x3 that follows is the job assumption
+      // that ends in the 0xf abort. A pid that is not in the table is answered above, so the
+      // answer here is about a process that exists and has no reason recorded, which is
+      // ENOENT by XNU's own `if (p->p_exit_reason == OS_REASON_NULL) return ENOENT;`.
+      if (flavor == 0x19) return Sys::fail(d::ENOENT_);
       // 0x18, PROC_PIDEXITREASONINFO, carries the same reason with a buffer; the honest answer for
       // a process with no reason is the same word, not a refusal.
       if (flavor == 0x18) return Sys::fail(d::ENOENT_);
@@ -141,7 +154,10 @@ Sys proc_info(Ctx&, const uint64_t* a) {
         //
         // -- and pid 38 was answered about while its exit status was still being read.
         switch (flavor) {
-          case 24: case 25: return Sys::fail(d::ESRCH_);  // the exit reason is gone with it
+          // The exit-reason flavors still answer ENOENT: XNU's `p_exit_reason == OS_REASON_NULL`
+          // check comes before anything about the pid's state, so a zombie with no reason gets
+          // the same word a live process does, and it is the word launchd forgives.
+          case 24: case 25: return Sys::fail(d::ENOENT_);
           case 20: {  // PROC_PIDCOALITIONINFO: a dead process has a coalition too
             uint64_t b[5] = {1, 2, 0, 0, 0};
             return copy_out(buf, cap, b, sizeof b);
