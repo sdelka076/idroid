@@ -697,6 +697,13 @@ int apply(int kq, const Kev& c) {
 // Produces the event for an active knote; false if it is no longer active.
 // The debounce check of workloop changes: *addr & mask must still be value.
 bool wl_stale(const Kev& c) {
+  // Only a workloop *change* is debounced. A thread request (NOTE_WL_THREAD_REQUEST) carries
+  // the dispatch queue's state address in ext[1] for a different purpose -- the lock owner --
+  // and comparing the word there against a "want" that was written by a change gives ESTALE
+  // for every request ever made. That is what the 02:28 boot logs seven times ("have
+  // 0x1ffea3… want 0x1ffe20…"), four of them thread requests, the last one 0.001 s before
+  // launchd's 0xf abort. XNU returns ESTALE only for changes.
+  if (c.fflags & NOTE_WL_THREAD_REQUEST) return false;
   uint64_t addr = c.ext[1];
   if (!addr) return false;
   uint64_t cur;
@@ -1041,9 +1048,9 @@ int apply_workloop(int kq, const Kev& c) {
     if (c.fflags & NOTE_WL_IGNORE_ESTALE) return 0;
     uint64_t cur;
     memcpy(&cur, reinterpret_cast<void*>(c.ext[1]), 8);
-    ILOG(kMissing, "workloop %#llx stale: ident %#llx fflags %#x have %#llx want %#llx mask %#llx",
-         (unsigned long long)q.wl_id, (unsigned long long)c.ident, c.fflags, (unsigned long long)cur,
-         (unsigned long long)c.ext[3], (unsigned long long)c.ext[2]);
+    // A change is dropped rather than delivered; that is what XNU does and it is not a
+    // missing feature, so it does not belong in the console's "not implemented" lines.
+    (void)cur;
     return 70;  // ESTALE
   }
   int i = find(kq, c.ident, EVFILT_WORKLOOP, 0, false);

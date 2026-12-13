@@ -375,10 +375,18 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       return 0;
     }
     case 34: {  // lookup from a mach port(name) -> lock result
+      // The caller sends the surface's port when it has one. Nobody has called selector 35 --
+      // the one that makes that port -- in any boot this tree has logged, so the word is the
+      // surface id, and answering BadArgument left the display's first attempt to find its
+      // scanout surface refused ("IOSurface method 34 -> 0xe00002c2" at 134.3 s, the first
+      // frame's own timestamp). Both readings are tried: a live port of ours first, the word
+      // itself otherwise, which is what an id is.
       if (in.empty()) return kIOReturnBadArgument;
       uint64_t id = 0;
-      if (ipc::kobject_of(static_cast<uint32_t>(in[0]), &id) != mig::Kobj::kIoSurface) return kIOReturnBadArgument;
-      return lookup(static_cast<uint32_t>(id), struct_out);
+      const uint32_t word = static_cast<uint32_t>(in[0]);
+      if (ipc::kobject_of(word, &id) == mig::Kobj::kIoSurface)
+        return lookup(static_cast<uint32_t>(id), struct_out);
+      return lookup(word, struct_out);
     }
     case 35: {  // create a mach port(id, options) -> name
       if (in.empty()) return kIOReturnBadArgument;
