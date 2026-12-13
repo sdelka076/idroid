@@ -439,13 +439,15 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
     case 27: case 31: case 33: case 43: case 44: case 50: case 52: case 54:
       return 0;
     case 32:
-      // A query with one scalar out and nothing in, asked by runningboardd at 3.2 s in the
-      // 09:26 boot -- the last thing it does before going quiet for a hundred and thirty-three
-      // seconds and then starting the same sequence over. Refusing it was what made that wait:
-      // it is a property the kernel is expected to store, and the answer is zero, which is what
-      // an unset property of this kind reads as.
-      ILOG(kMissing, "IOSurface method 32 (query): answered 0");
-      return 0;
+      // Asked once, by runningboardd, with nothing in and one scalar out. Answering that scalar
+      // with zero was tried and made the boot worse: the 10:49 log has no surface at all, no
+      // swap at all, and backboardd stuck on framebuffer selector 74 sending to a dead port
+      // once a second for six hundred seconds -- where the boot before it, which refused this,
+      // made two 1170x2532 surfaces and swapped four times. A caller that asked for a value
+      // and was handed a made-up one walks on with it; refusing tells it nothing came back.
+      // What it should answer is still unknown, so it still refuses.
+      ILOG(kMissing, "IOSurface method 32: still unknown, refusing");
+      return kIOReturnUnsupported;
     default:
       // Say which one, and refuse as the honest answer rather than a silent failure: the
       // 08:32 boot's display setup stops at "IOSurface method 32 -> 0xe00002c7" at 123.6 s,
