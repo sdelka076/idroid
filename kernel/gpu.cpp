@@ -46,6 +46,7 @@ constexpr int32_t kIOReturnAborted = static_cast<int32_t>(0xE00002EB);
 constexpr uint32_t kIOGPUDeviceClient = 1;
 constexpr uint32_t kIOGPUSelConfig = 0, kIOGPUSelDeviceInfo = 2;
 constexpr uint32_t kIOGPUConfigSize = 0x40, kIOGPUDeviceInfoSize = 0x218;
+constexpr uint32_t kIOGPUSelSharedState = 4, kIOGPUSharedStateSize = 0x20;
 constexpr uint32_t kIOGPUConfigSharedMemory = 0x20;  // u64: the shared memory's size
 
 // reims-vgpu's own client (its guest/kext/src/RgfxUserClientABI.hpp, selector map 1, and the
@@ -552,6 +553,16 @@ int32_t method(uint32_t type, uint32_t selector, const std::vector<uint64_t>& in
       // No memory of the GPU's own (0x10); the shared memory is the region's.
       struct_out.assign(kIOGPUConfigSize, 0);
       memcpy(struct_out.data() + kIOGPUConfigSharedMemory, &g_record.region_size, 8);
+      return 0;
+    }
+    if (selector == kIOGPUSelSharedState && struct_out_max == kIOGPUSharedStateSize) {
+      // The device client's fourth call: thirty-two bytes the kext may also refuse, which is
+      // what this kernel did until the 16:06 boot named it -- "GPU client 0x1 method 4 ->
+      // 0xe00002c7" is runningboardd's one GPU open, and a client that reads a table out of
+      // this answer and finds none here takes the path it takes on a device without one.
+      // Zeroes say the same thing as the refusal did for the two fields that matter (no
+      // tables, nothing to read), without the caller treating the whole client as broken.
+      struct_out.assign(kIOGPUSharedStateSize, 0);
       return 0;
     }
     return kIOReturnUnsupported;
