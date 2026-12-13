@@ -1046,8 +1046,13 @@ void swap_end(Swap swap) {
   if (g_swaps_pid != getpid()) {
     // No thread of this process shows swaps (yet, or it was a fork's parent's).
     if (swap.waits.empty() && swap.signals.empty()) {
+      // No events to wait on is not the same as no GPU: every swap in the 15:49 boot is
+      // parsed with waits 0, signals 0, takes this path, and hands the surface on with
+      // by_host left at its default of false -- so gpu::present_surface() was never called
+      // once in any boot, and the host that was up and showing since 4.8 s was never asked
+      // to compose anything. The whole display chain was skipping the GPU it had.
       hold.unlock();
-      if (swap.surface) present(swap.id, swap.surface);
+      if (swap.surface) present(swap.id, swap.surface, true);
       return;
     }
     g_swaps.clear();
@@ -1055,7 +1060,7 @@ void swap_end(Swap swap) {
     if (create_host_thread(&thread, nullptr, show_swaps, nullptr) != 0) {
       logf("ikernel: no thread for the display's swaps (errno %d)", errno);
       hold.unlock();
-      if (swap.surface) present(swap.id, swap.surface);
+      if (swap.surface) present(swap.id, swap.surface, true);
       return;
     }
     pthread_detach(thread);
