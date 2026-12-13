@@ -210,8 +210,22 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (moving && !ticking) {
             ticking = true;
             Choreographer.getInstance().postFrameCallback(tick);
+        } else if (!moving && !idlePending) {
+            // Nothing is animating, but the screen still has something to say -- above all,
+            // whether iOS has drawn anything. A boot that stops drawing used to stop this
+            // loop too, which is why a log could run for two hundred seconds with one screen
+            // line in it and no way to tell silence from death. One callback a second while
+            // idle costs nothing and keeps the answer coming.
+            idlePending = true;
+            postDelayed(idle, 1000);
         }
     }
+
+    private boolean idlePending;  // main thread: the idle re-check is posted
+    private final Runnable idle = () -> {
+        idlePending = false;
+        keepMoving();
+    };
 
     /** How far into its story the animation is at `now`, in seconds: it holds still at the end. Holds lock. */
     private float splashTime(long now) {
