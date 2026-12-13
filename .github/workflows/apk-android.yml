@@ -438,6 +438,11 @@ jobs:
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
             --title "iDroid APK (latest build)" \
             --notes "The newest APK this branch built. The asset name carries the commit."
+          # One APK at a time: a page of assets from every build is a page to pick the wrong
+          # one from.
+          for old in $(gh release view "$TAG" --json assets -q '.assets[].name'); do
+            gh release delete-asset "$TAG" "$old" -y >/dev/null 2>&1 || true
+          done
           gh release upload "$TAG" "out/$NAME.apk" "out/$NAME.apk.sha256" --clobber
           gh release edit "$TAG" \
             --notes "Built from ${{ github.sha }} on $(date -u +%Y-%m-%dT%H:%MZ)."
