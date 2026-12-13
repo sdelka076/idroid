@@ -895,6 +895,11 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
   // host_shown as this function left it, so a phone whose GPU composes on the host got a
   // frame every ten seconds at best. The 02:44 boot draws 1170x2532 surfaces and swaps four
   // times in twenty-five seconds, and the app counts one frame for the whole boot.
+  // Whether the panel was told, and what the picture is, because the two ends disagree in the
+  // 10:24 boot: four swaps on the guest's side, one frame on the panel's, and no line saying
+  // which of them stopped first.
+  ILOG(kFrames, "framebuffer: swap %u shows surface %u (%ux%u), the host composes it: %s",
+       swap_id, surface_id, g_front.picture.width, g_front.picture.height, on_host ? "yes" : "no");
   hostlink::changed(on_host);
 }
 
@@ -995,7 +1000,9 @@ void* show_swaps(void*) {
              (unsigned long long)e.name, (unsigned long long)e.value);
     bool copied = false;
     if (swap.surface) present(swap.id, swap.surface, true, &copied);
-    if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ms);
+    // On, always: a boot where the compositor swaps four times in a minute and the panel
+    // counts no frames has no other place to say which of the two ends is the silent one.
+    frames_note(taken_ms, swap.queued_ms);
     // The surfaces of the swap before are off the glass.
     for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
     shown = std::move(swap.signals);
