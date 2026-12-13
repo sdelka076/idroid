@@ -898,7 +898,10 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
   // Whether the panel was told, and what the picture is, because the two ends disagree in the
   // 10:24 boot: four swaps on the guest's side, one frame on the panel's, and no line saying
   // which of them stopped first.
-  ILOG(kFrames, "framebuffer: swap %u shows surface %u (%ux%u), the host composes it: %s",
+  // Unconditional, because this is the one line that says whether the guest's picture reached
+  // the link at all: the 10:38 boot swaps four times and the panel counts one frame, and the
+  // line that would have said which end was silent was behind a log flag that is off.
+  logf("framebuffer: swap %u shows surface %u (%ux%u), the host composes it: %s",
        swap_id, surface_id, g_front.picture.width, g_front.picture.height, on_host ? "yes" : "no");
   hostlink::changed(on_host);
 }
@@ -1931,6 +1934,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               if (uint64_t name = swap_event_name(ports[1])) swap.signals.push_back({name, values[1]});
             }
           }
+          // What the swap named, as it was read: a swap whose waits list came out empty goes
+          // straight to present() without a thread of its own, and that path keeps no
+          // statistics -- so this line is where a boot says how the state was understood.
+          logf("  swap %u: surface %u, waits %zu, signals %zu", swap.id, swap.surface, swap.waits.size(),
+               swap.signals.size());
           swap_end(std::move(swap));
         }
       } else if (cls == "AppleKeyStore" && selector == 7 && scalar_out >= 1) {
