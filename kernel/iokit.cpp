@@ -454,7 +454,14 @@ void add_accelerator() {
   };
   Node n;
   n.name = n.cls = "RgfxAccelerator";
-  n.chain = {"RgfxAccelerator", gpu::kServiceClass, "IOService", "IORegistryEntry", "OSObject"};
+  // IOGPU and IOAccelerator are the names the system's own display stack matches on.
+  // backboardd -- which is WindowServer on this platform -- asks for IOProviderClass IOGPU
+  // and got nothing back from the 02:10 boot ("IOKit match ... IOGPU -> 0"), so it never had a
+  // display device to draw into, and a boot can sit at "waiting for iOS's first frame" with
+  // the whole guest running. This node is that device, under the class name the tree it came
+  // from uses, and it answers to the generic names too.
+  n.chain = {"RgfxAccelerator", gpu::kServiceClass, "IOGPU", "IOAccelerator",
+             "IOService", "IORegistryEntry", "OSObject"};
   n.id = top + 1;
   n.planes = 1;
   n.props.t = Value::kDict;
