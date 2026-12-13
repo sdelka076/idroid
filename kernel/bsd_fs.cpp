@@ -752,9 +752,31 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // as on the host for the fields that matter (sun_path at 2; sin_port/sin_addr at 2/4 in
       // network order). A connection that the host refuses gives its own errno, which is an
       // answer; refusing every family without looking was not.
-      if ((family == 1 || family == 2) && a[1]) {
-        const socklen_t len = static_cast<socklen_t>(a[2]);
-        *out = host(::connect(static_cast<int>(a[0]), reinterpret_cast<const sockaddr*>(a[1]), len));
+      if (family == 1 && a[1]) {
+        // AF_UNIX: the host's sockaddr_un is the guest's with sun_path holding the host name.
+        const char* sun = reinterpret_cast<const char*>(a[1] + 2);
+        char hp[path::kMax];
+        if (sun[0] && !path::resolve(sun, false, hp)) {
+          struct sockaddr_un sa {};
+          sa.sun_family = AF_UNIX;
+          if (strlen(hp) < sizeof sa.sun_path) {
+            snprintf(sa.sun_path, sizeof sa.sun_path, "%s", hp);
+            *out = host(::connect(static_cast<int>(a[0]), reinterpret_cast<sockaddr*>(&sa), sizeof sa));
+            return true;
+          }
+        }
+        *out = Sys::fail(d::ENOENT_);
+        return true;
+      }
+      if ((family == 2 || family == 30) && a[1]) {
+        // AF_INET: the same swap bind() makes. Darwin's address bytes are the host's here
+        // (network order in both), but the family field is not.
+        struct sockaddr_in sin {};
+        const uint8_t* d = gp<uint8_t>(a[1]);
+        sin.sin_family = AF_INET;
+        memcpy(&sin.sin_port, d + 2, 2);
+        memcpy(&sin.sin_addr, d + 4, 4);
+        *out = host(::connect(static_cast<int>(a[0]), reinterpret_cast<sockaddr*>(&sin), sizeof sin));
         return true;
       }
       ILOG(kMissing, "connect family %d", family);
@@ -799,11 +821,26 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::ok();
         return true;
       }
-      if (family == 2) {
-        *out = host(::bind(static_cast<int>(a[0]), reinterpret_cast<const sockaddr*>(a[1]),
-                           static_cast<socklen_t>(a[2])));
+      if (family == 2 || family == 30 /* AF_INET6 */) {
+        // Darwin's sockaddr and the host's agree on AF_INET: 2-byte family at 0 there, 1-byte
+        // length then 1-byte family here. The bytes after the family differ, so the port and
+        // address are swapped into the host's shape before the call.
+        struct sockaddr_in sin {};
+        const uint8_t* d = gp<uint8_t>(a[1]);
+        sin.sin_family = AF_INET;
+        // Darwin: len(0) family(1) port(2..3) addr(4..7). Host: family(0..1) port(2..3) addr(4..7).
+        memcpy(&sin.sin_port, d + 2, 2);
+        memcpy(&sin.sin_addr, d + 4, 4);
+        const int fd = static_cast<int>(a[0]);
+        int r = ::bind(fd, reinterpret_cast<sockaddr*>(&sin), sizeof sin);
+        // The descriptor may not be a socket at all -- launchd's own log has bind() called on a
+        // descriptor it opened /private/etc/hosts on. ENOTSOCK is the answer a caller can act
+        // on, and EAFNOSUPPORT is not.
+        *out = r == 0 ? Sys::ok() : Sys::fail(errno == ENOTSOCK ? d::ENOTSOCK_ : d::err(errno));
         return true;
       }
+      ILOG(kMissing, "bind: fd %d family %u len %llu: not a family here",
+           static_cast<int>(a[0]), static_cast<unsigned>(family), (unsigned long long)a[2]);
       *out = Sys::fail(d::EAFNOSUPPORT_);
       return true;
     }
