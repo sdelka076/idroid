@@ -86,7 +86,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/gpu-out
-          key: gpu-host-${{ hashFiles('gpu/host/gpu-host.cpp', 'gpu/env.sh', 'scripts/build-gpu.sh', 'gpu/patches/**') }}${{ github.event.inputs.rebuild == 'true' && format('-rebuild-{0}', github.run_id) || '' }}
+          # Every file the host is built from, headers too: the 15:01 boot ran a host without
+          # the line that says why a present was refused, because display_out.hpp changed and
+          # this key did not -- so the hosts came back from the cache and the change was never
+          # compiled. A cache that misses a dependency is worse than no cache at all.
+          key: gpu-host-${{ hashFiles('gpu/host/**', 'gpu/env.sh', 'scripts/build-gpu.sh', 'gpu/patches/**') }}${{ github.event.inputs.rebuild == 'true' && format('-rebuild-{0}', github.run_id) || '' }}
 
       - name: Restored
         if: steps.cache.outputs.cache-hit == 'true'
