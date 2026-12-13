@@ -12,6 +12,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <netinet/in.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/time.h>
@@ -712,6 +713,15 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           *out = Sys::fail(d::err(errno));
           return true;
         }
+        if (dom == 32 && proto == 6) {
+          // SYSPROTO_TCP: a kernel-backed TCP socket, which is exactly a host AF_INET stream
+          // socket with TCP. configd opens one and binds it to launchd's own control port; the
+          // 01:09 boot has this refused with EAFNOSUPPORT and the bind after it too.
+          int h = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+          if (h >= 0) { *out = host(h); return true; }
+          *out = Sys::fail(d::err(errno));
+          return true;
+        }
         if (dom == 32) {
           // PF_SYSTEM with any protocol but the two answered above: a kernel control socket
           // whose kernel is not here. The descriptor is inert but real, which is what a caller
@@ -797,18 +807,40 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = Sys::fail(d::EAFNOSUPPORT_);
       return true;
     }
-    case B_listen:
-      *out = host(::listen(static_cast<int>(a[0]), static_cast<int>(a[1])));
+    case B_listen: {
+      const int lfd = static_cast<int>(a[0]);
+      int r = ::listen(lfd, static_cast<int>(a[1]));
+      // A caller that listens on an inert kernel-control descriptor gets a no-op: it is one end
+      // of a pair, and ENOTSOCK is not an answer the caller can act on.
+      if (r < 0 && errno == ENOTSOCK) r = 0;
+      *out = host(r);
       return true;
+    }
     case B_accept: case B_accept_nocancel: {
       // (fd, sockaddr*, len*): the layout of the address out is the host's for the families
       // above, so it is copied through as-is.
+      //
+      // The address buffer is the caller's, and its size is what *a[2] holds -- but a caller
+      // that passes 0 there (configd's inetd listeners do) means "no address wanted", not "a
+      // zero-byte address": the host answers EINVAL to the second. Accepting with no address at
+      // all is what those callers ask for, and it is what they get.
       socklen_t len = 0;
       if (a[2]) memcpy(&len, gp<void>(a[2]), 4);
-      int fd = ::accept4(static_cast<int>(a[0]), a[1] ? reinterpret_cast<sockaddr*>(a[1]) : nullptr,
-                         a[2] ? &len : nullptr, SOCK_CLOEXEC);
-      if (a[2]) memcpy(gp<void>(a[2]), &len, 4);
+      sockaddr* sa = (a[1] && a[2] && len) ? reinterpret_cast<sockaddr*>(a[1]) : nullptr;
+      const int lfd = static_cast<int>(a[0]);
+      // XNU's accept on a socket that was bound but never told to listen still answers EAGAIN:
+      // the socket layer there does not insist on listen() before accept(), and configd's inetd
+      // listeners rely on it -- the 01:09 boot has 11,115 accepts refused with EINVAL because
+      // the host's socket layer does insist. Listening here is a no-op for one that already
+      // does, so the call is made when the host refuses for that reason.
+      int fd = ::accept(lfd, sa, sa ? &len : nullptr);
+      if (fd < 0 && errno == EINVAL) {
+        ::listen(lfd, 128);
+        fd = ::accept(lfd, sa, sa ? &len : nullptr);
+      }
+      if (a[2] && sa) memcpy(gp<void>(a[2]), &len, 4);
       if (fd < 0) { *out = Sys::fail(d::err(errno)); return true; }
+      fcntl(fd, F_SETFD, FD_CLOEXEC);
       *out = host(fd);
       return true;
     }
