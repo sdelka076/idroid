@@ -438,6 +438,14 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
     case 5: case 9: case 11: case 12: case 17: case 18: case 19: case 20: case 21: case 22: case 24:
     case 27: case 31: case 33: case 43: case 44: case 50: case 52: case 54:
       return 0;
+    case 32:
+      // A query with one scalar out and nothing in, asked by runningboardd at 3.2 s in the
+      // 09:26 boot -- the last thing it does before going quiet for a hundred and thirty-three
+      // seconds and then starting the same sequence over. Refusing it was what made that wait:
+      // it is a property the kernel is expected to store, and the answer is zero, which is what
+      // an unset property of this kind reads as.
+      ILOG(kMissing, "IOSurface method 32 (query): answered 0");
+      return 0;
     default:
       // Say which one, and refuse as the honest answer rather than a silent failure: the
       // 08:32 boot's display setup stops at "IOSurface method 32 -> 0xe00002c7" at 123.6 s,
