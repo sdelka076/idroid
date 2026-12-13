@@ -147,6 +147,10 @@ jobs:
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # Publishing the APK as a release asset is the only way a phone can install it: an
+    # artifact URL needs a signed-in session and arrives as a zip.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
 
@@ -414,3 +418,21 @@ jobs:
           path: out/
           if-no-files-found: error
           retention-days: 14
+
+      # An artifact is not something a phone can install: its URL needs a signed-in session and
+      # it arrives as a zip. The APK is a release asset instead, one fixed tag whose asset is
+      # replaced on every build, so there is a plain link to open on the device and a sha256 next
+      # to it. Published after the artifact so a red build never leaves a half-installed name.
+      - name: Publish the APK
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          TAG=apk-latest
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
+            --title "iDroid APK (latest build)" \
+            --notes "The newest APK this branch built. The asset name carries the commit."
+          gh release upload "$TAG" "out/$NAME.apk" "out/$NAME.apk.sha256" --clobber
+          gh release edit "$TAG" \
+            --notes "Built from ${{ github.sha }} on $(date -u +%Y-%m-%dT%H:%MZ)."
