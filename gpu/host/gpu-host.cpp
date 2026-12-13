@@ -2548,6 +2548,13 @@ class Host {
         message.gen.cpu_gen = it->second.cpu_gen;
       }
     }
+    // What the device is told, because the 16:25 boot has three presents answered 3 and no
+    // line saying what was sent: a surface with no block gets the header alone, and a device
+    // whose surfaces are in place may take that to name a surface it was never given.
+    if (surface)
+      say("the display: present surface %u, %s, %s", surface,
+          cached ? "with its CPU generation" : "with no block to name it",
+          "surfaces are in place");
     std::vector<uint8_t> bytes(cached ? sizeof message : sizeof message.show);
     memcpy(bytes.data(), &message, bytes.size());
     uint64_t seqno = 0;
