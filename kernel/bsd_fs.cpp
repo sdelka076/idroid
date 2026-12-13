@@ -855,7 +855,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_listen: {
       const int lfd = static_cast<int>(a[0]);
       int r = ::listen(lfd, static_cast<int>(a[1]));
-      ILOG(kMissing, "listen(%d, %d) -> %d errno %d", lfd, static_cast<int>(a[1]), r, errno);
+      if (r < 0) ILOG(kMissing, "listen(%d, %d) -> errno %d", lfd, static_cast<int>(a[1]), errno);
       // A caller that listens on an inert kernel-control descriptor gets a no-op: it is one end
       // of a pair, and ENOTSOCK is not an answer the caller can act on.
       if (r < 0 && errno == ENOTSOCK) r = 0;
@@ -907,7 +907,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
 
       if (fd < 0) {
-        ILOG(kMissing, "accept(%d) -> errno %d", lfd, aerr);
+        // A listener with nothing waiting answers EAGAIN, which is not something wrong and is
+        // not worth a line; anything else is.
+        if (aerr != EAGAIN && aerr != EWOULDBLOCK)
+          ILOG(kMissing, "accept(%d) -> errno %d", lfd, aerr);
         *out = Sys::fail(aerr == EAGAIN || aerr == EWOULDBLOCK ? d::EAGAIN_ : d::err(aerr));
         return true;
       }
