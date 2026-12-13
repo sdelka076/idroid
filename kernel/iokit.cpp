@@ -887,7 +887,14 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
   // The GPU's picture, where the host shows those: the surface's pages are not read at all.
   const bool on_host = by_host && gpu::present_surface(surface_id, copied);
   g_front_on_host.store(on_host);
-  if (!on_host) hostlink::changed();
+  // A change is announced whether or not the GPU's host shows this picture itself. The
+  // panel link's own gate is `host_shown`, which the app sets over the wire when it does not
+  // want those; skipping the announcement here meant the app heard about a swap only when
+  // show_swaps() settled a hundred milliseconds later -- and that announcement was made with
+  // host_shown as this function left it, so a phone whose GPU composes on the host got a
+  // frame every ten seconds at best. The 02:44 boot draws 1170x2532 surfaces and swaps four
+  // times in twenty-five seconds, and the app counts one frame for the whole boot.
+  hostlink::changed(on_host);
 }
 
 // A swap names, for each layer, a shared event to wait on and one to signal: the GPU's work
