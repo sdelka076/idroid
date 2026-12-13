@@ -869,6 +869,14 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
     if (old) iosurface::unhold(old);
   }
   hostlink::set_scanout(front_lock, front_unlock);
+  // The panel's link, up as soon as there is a scanout to send through it. It used to be
+  // started only from the touchscreen's service open, and that is a circle: the app's picture
+  // is what the guest shows once the app has connected, the app connects to this port, and the
+  // port did not exist until the guest opened the touchscreen. The 02:10 boot sat at "not
+  // connected to iOS" for 118 seconds for exactly that reason, and then had a picture for the
+  // remaining 120 with no frames in it, because the app had by then given up on the first
+  // connection and was drawing nothing.
+  hostlink::start();
   // The GPU's picture, where the host shows those: the surface's pages are not read at all.
   const bool on_host = by_host && gpu::present_surface(surface_id, copied);
   g_front_on_host.store(on_host);

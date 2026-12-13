@@ -258,12 +258,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (noteAt != 0 && now - noteAt < 1000) return;
         noteAt = now;
         String what;
+        final long frames = DisplayLink.frames() + linkFrames;
         float shownNow = splashStart == 0 ? (up(now) ? 1 : 0) : (splashFade == 0 ? 0 : 1);
         if (!connected) what = "not connected to iOS";
         else if (shownNow >= 1) what = "iOS's picture";
+        else if (frames == 0) what = "connected, waiting for iOS's first frame";
         else if (splashStart == 0) what = "ours, waiting for iOS";
         else what = "ours, the robot and the apple";
-        long frames = DisplayLink.frames() + linkFrames;
         long came = frames - framesAtLastNote;
         framesAtLastNote = frames;
         String line = "screen: " + what + (ready ? ", iOS says its Home Screen is up"
@@ -293,7 +294,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** iOS is there with its Home Screen (or should be by now). Holds lock. */
     private boolean up(long now) {
-        return connected && (ready || now - connectedAt >= READY_AT_LATEST_MS);
+        // A frame is the only proof that iOS is on the glass. The timeout exists because the
+        // first boot of a Data volume can take minutes before the Home Screen is ready, and
+        // what it used to do was declare iOS up at two minutes whatever had arrived -- so the
+        // 02:10 boot said "iOS's picture" for 120 seconds with "frames in the last second: 0"
+        // next to it, and the one number that matters was contradicted by the sentence before
+        // it. Nothing has ever been painted by iOS in a boot where no frame came, so a boot
+        // with no frames keeps showing the animation and keeps saying so.
+        final boolean hasFrame = DisplayLink.frames() + linkFrames > 0;
+        return connected && (ready || (hasFrame && now - connectedAt >= READY_AT_LATEST_MS));
     }
 
     /** iosShown without moving anything on. Holds lock. */
