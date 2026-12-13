@@ -67,6 +67,16 @@ class DisplayOut {
     return link_ >= 0 && showing_;
   }
 
+  // The relay's end, for a log line that has to say which half of showing() failed.
+  int link() {
+    std::lock_guard<std::mutex> hold(lock_);
+    return link_;
+  }
+  bool window_shows() {
+    std::lock_guard<std::mutex> hold(lock_);
+    return showing_;
+  }
+
   // How many pictures the library has drawn into the window so far.
   uint64_t drawn() {
     std::lock_guard<std::mutex> hold(lock_);

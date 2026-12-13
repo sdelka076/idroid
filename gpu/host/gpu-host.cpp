@@ -2496,6 +2496,11 @@ class Host {
     *copied = 0;
     if (!display_out_) return kIOReturnUnsupported;
     if (surface == 0 || !display_out_->showing()) {
+      // Which of the two, and why the relay counts as gone: the 14:40 boot has the relay say
+      // "the app shows it" at 3.9 s and then refuse every one of four presents at 136 s, and
+      // there is nothing in either log that says whether the link died or the window let go.
+      say("the display: present surface %u refused: link %d, the window shows %d", surface,
+          display_out_->link(), static_cast<int>(display_out_->window_shows()));
       present_none(surface == 0 ? nullptr : "the app shows nothing");
       return surface == 0 ? kIOReturnSuccess : kIOReturnUnsupported;
     }
