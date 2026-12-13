@@ -384,9 +384,14 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       if (in.empty()) return kIOReturnBadArgument;
       uint64_t id = 0;
       const uint32_t word = static_cast<uint32_t>(in[0]);
-      if (ipc::kobject_of(word, &id) == mig::Kobj::kIoSurface)
-        return lookup(static_cast<uint32_t>(id), struct_out);
-      return lookup(word, struct_out);
+      const mig::Kobj k = ipc::kobject_of(word, &id);
+      const int32_t r = (k == mig::Kobj::kIoSurface) ? lookup(static_cast<uint32_t>(id), struct_out)
+                                                     : lookup(word, struct_out);
+      // Which of the two readings it was is the difference between "the port did not resolve"
+      // and "there is no such surface", and a boot can only say so if it is written down.
+      ILOG(kMissing, "IOSurface method 34: word %#x -> kobj %d id %llu result %#x",
+           word, static_cast<int>(k), (unsigned long long)id, r);
+      return r;
     }
     case 35: {  // create a mach port(id, options) -> name
       if (in.empty()) return kIOReturnBadArgument;
