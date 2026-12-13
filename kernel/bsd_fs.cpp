@@ -863,44 +863,118 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_accept: case B_accept_nocancel: {
-      // (fd, sockaddr*, len*): the layout of the address out is the host's for the families
-      // above, so it is copied through as-is.
+      // (fd, sockaddr*, len*).
       //
-      // The address buffer is the caller's, and its size is what *a[2] holds -- but a caller
-      // that passes 0 there (configd's inetd listeners do) means "no address wanted", not "a
-      // zero-byte address": the host answers EINVAL to the second. Accepting with no address at
-      // all is what those callers ask for, and it is what they get.
-      socklen_t len = 0;
-      if (a[2]) memcpy(&len, gp<void>(a[2]), 4);
-      sockaddr* sa = (a[1] && a[2] && len) ? reinterpret_cast<sockaddr*>(a[1]) : nullptr;
+      // Two things had to be true here and neither was. The first is that accept() must not
+      // block a guest thread for a connection that may never come: the caller asked, got
+      // EINVAL, and the descriptor is a listener that nobody has told to listen, so the
+      // listen() this tree added makes the retry *succeed at waiting* -- which is what froze
+      // the guest at 81 s, with nothing in the log after it. The accept is made through a
+      // duplicate on which the host's O_NONBLOCK is set, so a listener with nothing pending
+      // answers EAGAIN and the guest's own poll decides when to come back. XNU's accept does
+      // the same on a socket that was bound but never listened: it answers EAGAIN.
+      //
+      // The second is that the address handed back is the guest's idea of a sockaddr, which
+      // is a 1-byte length, a 1-byte family and a 2-byte port -- not the host's 2-byte family
+      // at offset 0. The address is accepted into the host's shape and copied out in the
+      // guest's, and the length written back is the guest's length, not the host's.
+      socklen_t glen = 0;
+      if (a[2]) memcpy(&glen, gp<void>(a[2]), 4);
       const int lfd = static_cast<int>(a[0]);
-      // XNU's accept on a socket that was bound but never told to listen still answers EAGAIN:
-      // the socket layer there does not insist on listen() before accept(), and configd's inetd
-      // listeners rely on it -- the 01:09 boot has 11,115 accepts refused with EINVAL because
-      // the host's socket layer does insist. Listening here is a no-op for one that already
-      // does, so the call is made when the host refuses for that reason.
-      int fd = ::accept(lfd, sa, sa ? &len : nullptr);
-      const int first_errno = errno;
-      if (fd < 0 && first_errno == EINVAL) {
-        int lr = ::listen(lfd, 128);
-        ILOG(kMissing, "accept(%d) EINVAL; listen -> %d errno %d", lfd, lr, errno);
-        fd = ::accept(lfd, sa, sa ? &len : nullptr);
-        if (fd < 0)
-          ILOG(kMissing, "accept(%d) again -> errno %d (was %d)", lfd, errno, first_errno);
+
+      struct sockaddr_storage hs {};
+      socklen_t hslen = sizeof hs;
+      int fd = -1, aerr = 0;
+
+      // A duplicate keeps the caller's descriptor untouched (its blocking mode, its flags) while
+      // the accept itself is non-blocking.
+      const int tfd = fcntl(lfd, F_DUPFD_CLOEXEC, 0);
+      if (tfd >= 0) {
+        const int fl = fcntl(tfd, F_GETFL, 0);
+        if (fl >= 0) fcntl(tfd, F_SETFL, fl | O_NONBLOCK);
+        fd = ::accept(tfd, &hs, &hslen);
+        aerr = errno;
+        if (fd < 0 && aerr == EINVAL) {
+          // Bound but never listened: make it a listener, on the duplicate, and ask once more.
+          // Non-blocking is already set, so this can only answer EAGAIN.
+          ::listen(tfd, 128);
+          fd = ::accept(tfd, &hs, &hslen);
+          aerr = errno;
+        }
+        close(tfd);
+      } else {
+        aerr = errno;
       }
-      if (a[2] && sa) memcpy(gp<void>(a[2]), &len, 4);
-      if (fd < 0) { *out = Sys::fail(d::err(errno)); return true; }
+
+      if (fd < 0) {
+        ILOG(kMissing, "accept(%d) -> errno %d", lfd, aerr);
+        *out = Sys::fail(aerr == EAGAIN || aerr == EWOULDBLOCK ? d::EAGAIN_ : d::err(aerr));
+        return true;
+      }
       fcntl(fd, F_SETFD, FD_CLOEXEC);
+      // The accepted descriptor inherits nothing: a guest that polls it must not be handed a
+      // host-blocking socket, so it is made non-blocking exactly as the listener it came from.
+      {
+        // A host does not pass O_NONBLOCK down to an accepted socket; the guest expects it
+        // when its listener had it, so the listener's flags are what the new descriptor gets.
+        const int fl = fcntl(lfd, F_GETFL, 0);
+        if (fl >= 0) fcntl(fd, F_SETFL, fl);
+      }
+      if (a[1] && a[2] && glen) {
+        uint8_t* g = gp<uint8_t>(a[1]);
+        const uint8_t* h = reinterpret_cast<const uint8_t*>(&hs);
+        socklen_t wrote = 0;
+        const uint8_t hfam = (hs.ss_family == AF_INET6) ? 30 : static_cast<uint8_t>(hs.ss_family);
+        if (hs.ss_family == AF_INET || hs.ss_family == AF_INET6) {
+          // port at 2 and address at 4 are the same network-order bytes in both layouts; the
+          // host's 2-byte family at 0 becomes the guest's length at 0 and family at 1.
+          const socklen_t need = (hs.ss_family == AF_INET6) ? 28 : 16;
+          wrote = need < glen ? need : glen;
+          memset(g, 0, wrote);
+          g[0] = static_cast<uint8_t>(need);
+          g[1] = hfam;
+          if (wrote > 2) memcpy(g + 2, h + 2, wrote - 2);
+        } else {
+          // Anything else (AF_UNIX here): the layouts have nothing in common past the family,
+          // so the bytes are copied as far as the guest asked and the length is what fits.
+          wrote = (glen < hslen) ? glen : hslen;
+          memset(g, 0, wrote);
+          memcpy(g, h, wrote);
+        }
+        memcpy(gp<void>(a[2]), &wrote, 4);
+      }
       *out = host(fd);
       return true;
     }
     case B_getsockname: case B_getpeername: {
-      socklen_t len = 0;
-      if (a[2]) memcpy(&len, gp<void>(a[2]), 4);
-      int r = n == B_getsockname
-                  ? ::getsockname(static_cast<int>(a[0]), reinterpret_cast<sockaddr*>(a[1]), &len)
-                  : ::getpeername(static_cast<int>(a[0]), reinterpret_cast<sockaddr*>(a[1]), &len);
-      if (a[2]) memcpy(gp<void>(a[2]), &len, 4);
+      // Same shape problem accept() has: the address comes back in the host's sockaddr and
+      // has to be handed over in the guest's, with a 1-byte length where the host has a
+      // 2-byte family.
+      socklen_t glen = 0;
+      if (a[2]) memcpy(&glen, gp<void>(a[2]), 4);
+      struct sockaddr_storage hs {};
+      socklen_t hslen = sizeof hs;
+      const int fd = static_cast<int>(a[0]);
+      int r = n == B_getsockname ? ::getsockname(fd, reinterpret_cast<sockaddr*>(&hs), &hslen)
+                                 : ::getpeername(fd, reinterpret_cast<sockaddr*>(&hs), &hslen);
+      if (r == 0 && a[1] && a[2] && glen) {
+        uint8_t* g = gp<uint8_t>(a[1]);
+        const uint8_t* h = reinterpret_cast<const uint8_t*>(&hs);
+        socklen_t wrote = 0;
+        if (hs.ss_family == AF_INET || hs.ss_family == AF_INET6) {
+          const socklen_t need = (hs.ss_family == AF_INET6) ? 28 : 16;
+          wrote = need < glen ? need : glen;
+          memset(g, 0, wrote);
+          g[0] = static_cast<uint8_t>(need);
+          g[1] = (hs.ss_family == AF_INET6) ? 30 : 2;
+          if (wrote > 2) memcpy(g + 2, h + 2, wrote - 2);
+        } else {
+          wrote = (glen < hslen) ? glen : hslen;
+          memset(g, 0, wrote);
+          memcpy(g, h, wrote);
+        }
+        memcpy(gp<void>(a[2]), &wrote, 4);
+      }
       *out = host(r);
       return true;
     }
