@@ -85,6 +85,28 @@ final class Gpu {
                 if (says(log, "listening on")) {
                     Log.i(TAG, "the GPU's host is up");
                     PanelView.console.note("gpu-host is up: iOS draws on this GPU");
+                    // The host is up, but its display relay may still be the thing that is not:
+                    // the 13:16 boot has four swaps handed over and the host answering "no" to
+                    // every one, with the reason written to this file and nowhere else. The file
+                    // is in the app's private directory, which a phone with no debugger cannot
+                    // open, so what it said is copied into the console a line at a time.
+                    new Thread(() -> {
+                        long said = 0;
+                        try {
+                            while (true) {
+                                Thread.sleep(2000);
+                                try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(log, "r")) {
+                                    if (r.length() <= said) continue;
+                                    r.seek(said);
+                                    for (String line = r.readLine(); line != null; line = r.readLine())
+                                        if (!line.trim().isEmpty()) PanelView.console.note("gpu-host: " + line.trim());
+                                    said = r.getFilePointer();
+                                }
+                            }
+                        } catch (Throwable end) {
+                            // The host is gone: what it said is in the log already.
+                        }
+                    }, "gpu-host-log").start();
                     return options(c);
                 }
                 Thread.sleep(100);

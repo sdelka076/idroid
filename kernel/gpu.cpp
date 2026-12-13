@@ -728,8 +728,13 @@ void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventS
 
 bool present_surface(uint32_t surface, bool* copied) {
   uint64_t out = 0;
-  const bool shown = display_call(gpulink::kPresent, {surface}, &out) == 0;
+  const int32_t r = display_call(gpulink::kPresent, {surface}, &out);
+  const bool shown = r == 0;
   if (copied) *copied = shown && out == 1;
+  // Why the picture was not taken, which the panel's count of one frame for a boot that
+  // swapped four times cannot say on its own: the host answered this, or nothing did.
+  if (!shown)
+    logf("gpu: present surface %u -> %#x (the host %s)", surface, r, g_host.empty() ? "is not there" : "answered");
   return shown;
 }
 
