@@ -1611,7 +1611,17 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       // IdleState) every few frames.
       if (log_on(Log::kMissing) &&
           (log_on(Log::kTrap) || !said_before(std::hash<std::string>()(nm) * 31 + static_cast<uint64_t>(node))))
-        logf("IOKit property %s of %s: %s", nm.c_str(), g_nodes[node].name.c_str(), v ? "found" : "not found");
+      {
+        // Who asks, for MetalPluginName: the 16:06 boot reads the plugin's name and class off
+        // RgfxAccelerator at 132.6 s and then does nothing at all -- no bundle opened, no
+        // Metal.framework touched, no RGFX client opened -- and there is no line saying which
+        // process that was, so there is no telling whether the caller gave up or never came back.
+        char who[128] = "";
+        const int32_t who_pid = ipc::pid_of_task(ipc::current_task());
+        if (who_pid > 0 && !proc::path_of(who_pid, who, sizeof who)) snprintf(who, sizeof who, "pid %d", who_pid);
+        logf("IOKit property %s of %s: %s (by %s)", nm.c_str(), g_nodes[node].name.c_str(),
+             v ? "found" : "not found", who);
+      }
       if (!v) { out.ret = kIOReturnNotFound; return true; }
       std::vector<uint8_t> bytes;
       if (rq.id == 2805 || rq.id == 2855) {
