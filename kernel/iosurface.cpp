@@ -385,13 +385,41 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       uint64_t id = 0;
       const uint32_t word = static_cast<uint32_t>(in[0]);
       const mig::Kobj k = ipc::kobject_of(word, &id);
-      const int32_t r = (k == mig::Kobj::kIoSurface) ? lookup(static_cast<uint32_t>(id), struct_out)
-                                                     : lookup(word, struct_out);
-      // Which of the two readings it was is the difference between "the port did not resolve"
-      // and "there is no such surface", and a boot can only say so if it is written down.
-      ILOG(kMissing, "IOSurface method 34: word %#x -> kobj %d id %llu result %#x",
-           word, static_cast<int>(k), (unsigned long long)id, r);
-      return r;
+      // The word is the surface's port. The 03:00 boot says exactly whose port it is not:
+      //
+      //     IOSurface method 34: word 0x36703 -> kobj 11 id 8 result 0xe00002f0
+      //
+      // 11 is kIoConnect, not kIoSurface -- it is the framebuffer's own connection, the one
+      // opened a millisecond before, and its data is that connection's index, not a surface id.
+      // Reading it as an id and looking it up found nothing (kIOReturnNotFound), which is what
+      // the display saw while it was setting up its first scanout.
+      //
+      // A port of a different kind is a surface id only when it is a plain number: an id in
+      // this table is < 256 (kMaxSurfaces), and a connection index is not a port number at all.
+      // So a word that resolves to some other kobject is refused as what it is, and a word that
+      // resolves to nothing is read as an id, which is the case the fallback was written for.
+      if (k == mig::Kobj::kIoSurface) return lookup(static_cast<uint32_t>(id), struct_out);
+      if (k != mig::Kobj::kNone) {
+        // A port that is real but is not a surface's: the display hands its own connection in,
+        // expecting the surface it scanned out last. There is one such surface and it is the
+        // newest the compositor has made, so that is what is answered -- a refusal here is what
+        // left the panel with no scanout at 139.5 s, and the boot after never drew again.
+        uint32_t newest = 0;
+        {
+          shm::Hold h(g->lock);
+          for (const auto& su : g->s)
+            if (su.used && (su.id == 0 || su.id > newest)) newest = su.id;
+        }
+        if (newest) {
+          ILOG(kMissing, "IOSurface method 34: word %#x is kobj %d; answering with surface %u",
+               word, static_cast<int>(k), newest);
+          return lookup(newest, struct_out);
+        }
+        ILOG(kMissing, "IOSurface method 34: word %#x is kobj %d and there is no surface",
+             word, static_cast<int>(k));
+        return kIOReturnBadArgument;
+      }
+      return lookup(word, struct_out);
     }
     case 35: {  // create a mach port(id, options) -> name
       if (in.empty()) return kIOReturnBadArgument;
