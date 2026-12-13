@@ -892,13 +892,13 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (tfd >= 0) {
         const int fl = fcntl(tfd, F_GETFL, 0);
         if (fl >= 0) fcntl(tfd, F_SETFL, fl | O_NONBLOCK);
-        fd = ::accept(tfd, &hs, &hslen);
+        fd = ::accept(tfd, reinterpret_cast<sockaddr*>(&hs), &hslen);
         aerr = errno;
         if (fd < 0 && aerr == EINVAL) {
           // Bound but never listened: make it a listener, on the duplicate, and ask once more.
           // Non-blocking is already set, so this can only answer EAGAIN.
           ::listen(tfd, 128);
-          fd = ::accept(tfd, &hs, &hslen);
+          fd = ::accept(tfd, reinterpret_cast<sockaddr*>(&hs), &hslen);
           aerr = errno;
         }
         close(tfd);
