@@ -2512,11 +2512,29 @@ class Host {
       post_present(surface);
       display_out_->note_presented();
     }
-    if (display_out_->wait_drawn(before, kPresentDrawnMs)) *copied = 1;
-    else if (++presents_not_drawn_ <= 10 || presents_not_drawn_ % 256 == 0)
+    if (display_out_->wait_drawn(before, kPresentDrawnMs)) {
+      *copied = 1;
+      return kIOReturnSuccess;
+    }
+    // No picture: the device answered this present with a status, and the caller has to hear
+    // about it. This used to return kIOReturnSuccess whatever happened, so the kernel counted
+    // the frame as one the GPU's host shows ("the host composes it: yes") and never read the
+    // surface's pages -- a boot whose device refused every present still reported success
+    // three times out of four, and the panel counted no frames.
+    //
+    // The refusal arrives asynchronously (present_answered), so the check is here, after the
+    // wait, and not only at the top of this call: the answer to *this* present is what decides
+    // this present's result. A surface the device refused is not a picture the host shows.
+    {
+      std::lock_guard<std::mutex> hold(present_lock_);
+      if (surface == refused_surface_) return kIOReturnUnsupported;
+    }
+    if (++presents_not_drawn_ <= 10 || presents_not_drawn_ % 256 == 0)
       say("the display: no picture of surface %u's present after %d ms (%llu so far)", surface, kPresentDrawnMs,
           (unsigned long long)presents_not_drawn_.load());
-    return kIOReturnSuccess;
+    // Not drawn, and not refused either: still not a picture the host shows. The caller reads
+    // the surface's pages itself, which is what it does when no host takes the pictures at all.
+    return kIOReturnUnsupported;
   }
 
   // The display shows no surface, where it showed one. `why` for the log, null for none.
