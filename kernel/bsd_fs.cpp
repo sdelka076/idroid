@@ -706,6 +706,14 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         const int proto = static_cast<int>(a[2]);
         // Darwin's numbers against the host's: AF_UNIX is 1 and AF_INET is 2 on both; AF_SYSTEM
         // is 32 there and has no host counterpart.
+        // Darwin's AF_INET6 is 30, the host's is 10. launchd opens one of each for its own
+        // networking (0x1e/2/0 and 0x1e/1/6) and both were refused with EAFNOSUPPORT.
+        if (dom == 30) {
+          int h = ::socket(AF_INET6, type | SOCK_CLOEXEC, proto);
+          if (h >= 0) { *out = host(h); return true; }
+          *out = Sys::fail(d::err(errno));
+          return true;
+        }
         if (dom == 1 || dom == 2) {
           int h = ::socket(dom, type | SOCK_CLOEXEC, proto);
           if (h < 0 && errno == EPROTONOSUPPORT && proto) h = ::socket(dom, type | SOCK_CLOEXEC, 0);
@@ -847,6 +855,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_listen: {
       const int lfd = static_cast<int>(a[0]);
       int r = ::listen(lfd, static_cast<int>(a[1]));
+      ILOG(kMissing, "listen(%d, %d) -> %d errno %d", lfd, static_cast<int>(a[1]), r, errno);
       // A caller that listens on an inert kernel-control descriptor gets a no-op: it is one end
       // of a pair, and ENOTSOCK is not an answer the caller can act on.
       if (r < 0 && errno == ENOTSOCK) r = 0;
@@ -871,9 +880,13 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // the host's socket layer does insist. Listening here is a no-op for one that already
       // does, so the call is made when the host refuses for that reason.
       int fd = ::accept(lfd, sa, sa ? &len : nullptr);
-      if (fd < 0 && errno == EINVAL) {
-        ::listen(lfd, 128);
+      const int first_errno = errno;
+      if (fd < 0 && first_errno == EINVAL) {
+        int lr = ::listen(lfd, 128);
+        ILOG(kMissing, "accept(%d) EINVAL; listen -> %d errno %d", lfd, lr, errno);
         fd = ::accept(lfd, sa, sa ? &len : nullptr);
+        if (fd < 0)
+          ILOG(kMissing, "accept(%d) again -> errno %d (was %d)", lfd, errno, first_errno);
       }
       if (a[2] && sa) memcpy(gp<void>(a[2]), &len, 4);
       if (fd < 0) { *out = Sys::fail(d::err(errno)); return true; }
