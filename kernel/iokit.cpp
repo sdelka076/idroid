@@ -22,6 +22,7 @@
 #include "hostlink.h"
 #include "iosurface.h"
 #include "ipc.h"
+#include "proc.h"
 #include "log.h"
 #include "path.h"
 #include "signals.h"
@@ -1806,8 +1807,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         uint32_t n = rq.size > 24 + 120 ? 120 : rq.size - 24;
         for (uint32_t k = 0; k < n; ++k) snprintf(hex + 3 * k, 4, "%02x ", rq.body[k]);
         logf("  io_connect_method body(%u): %s", rq.size, hex);
-        logf("IOConnectCall %s type %u selector %u (in %zu/%zu, out %u/%u/%llu)", cls.c_str(), cn.type,
-             selector, scalars.size(), inband.size(), scalar_out, inband_out, (unsigned long long)ool_out);
+        // The caller, because a boot whose display work is done by a process the log does not
+        // name is a boot nobody can read: the 08:32 log has a compositor drawing 1170x2532
+        // surfaces for two minutes while backboardd -- the one that owns the display -- writes
+        // nothing at all, and there is no way to tell which of the two it was.
+        char who[128] = "";
+        const int32_t who_pid = ipc::pid_of_task(ipc::current_task());
+        if (who_pid > 0 && !proc::path_of(who_pid, who, sizeof who)) snprintf(who, sizeof who, "pid %d", who_pid);
+        logf("IOConnectCall %s type %u selector %u (in %zu/%zu, out %u/%u/%llu) by %s", cls.c_str(),
+             cn.type, selector, scalars.size(), inband.size(), scalar_out, inband_out,
+             (unsigned long long)ool_out, who);
       }
       if (inband_out > 4096) inband_out = 4096;
       if (scalar_out > 16) scalar_out = 16;

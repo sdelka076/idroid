@@ -439,6 +439,11 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
     case 27: case 31: case 33: case 43: case 44: case 50: case 52: case 54:
       return 0;
     default:
+      // Say which one, and refuse as the honest answer rather than a silent failure: the
+      // 08:32 boot's display setup stops at "IOSurface method 32 -> 0xe00002c7" at 123.6 s,
+      // seventeen seconds before it makes its first surface, and nothing in the log said what
+      // 32 was asked for.
+      ILOG(kMissing, "IOSurface method %u: not implemented (refused)", selector);
       return kIOReturnUnsupported;
   }
 }
