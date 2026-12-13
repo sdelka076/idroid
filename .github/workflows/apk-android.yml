@@ -278,7 +278,12 @@ jobs:
           mkdir -p build/install-test
           javac -encoding UTF-8 -d build/install-test \
             app/src/dev/idroid/panel/InstallProgress.java tests/host/InstallProgressTest.java
-          java -cp build/install-test dev.idroid.panel.InstallProgressTest
+          # A step's log cannot be downloaded from here, so the failing check's own sentence
+          # goes into an annotation, which survives.
+          if ! java -cp build/install-test dev.idroid.panel.InstallProgressTest 2>&1 | tee /tmp/ipt.out; then
+            echo "::error title=InstallProgressTest::$(grep -i 'fail' /tmp/ipt.out | head -3 | tr '\n' ' ')"
+            exit 1
+          fi
           # The screen's log: what a stuck boot shows, and that it stays bounded.
           javac -encoding UTF-8 -d build/install-test \
             app/src/dev/idroid/panel/ConsoleLog.java tests/host/ConsoleLogTest.java
