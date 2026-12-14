@@ -1117,12 +1117,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           if (a[2]) memset(gp<void>(a[2]), 0, 4);
           return Sys::ok();
         case 0xc0206911u: {  // SIOCGIFFLAGS (struct ifreq: ifr_name[16], then ifr_flags at 16)
-          // launchd asks for an interface's flags right after it creates the system jobmgr,
-          // twice (in 0.7 s and 4.9 s), and os_assert_zero()s the answer: ENOTTY here is the
-          // "<Error>: assertion failed: 22G100: launchd + 336524 ...: 0x19" in its own log.
-          // There is no network stack in the guest, but the names it asks for are answered
-          // as an interface that is up and running: lo0 as the loopback, anything else as
-          // an Ethernet-like one. The name goes to the log so the next boot says which.
+          // launchd brings lo0 up right after it creates the system jobmgr, and
+          // os_assert_zero()s every step: SIOCGIFFLAGS, SIOCSIFFLAGS, SIOCAIFADDR_IN6.
+          // Any of them answering ENOTTY is the "<Error>: assertion failed: 22G100:
+          // launchd + 336524 ...: 0x19" in its own log. There is no network stack in the
+          // guest, but the names it asks for are answered as an interface that is up and
+          // running: lo0 as the loopback, anything else as an Ethernet-like one.
           if (!a[2]) return Sys::fail(d::EFAULT_);
           char nm[17];
           memcpy(nm, gp<char>(a[2]), 16);
@@ -1133,7 +1133,16 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           ILOG(kMissing, "SIOCGIFFLAGS for %s -> %#x", nm, static_cast<unsigned>(static_cast<uint16_t>(flags)));
           return Sys::ok();
         }
-        case 0x80206912u:  // SIOCSIFFLAGS: an interface's flags, set: accepted and kept nowhere
+        // The rest of bringing an interface up, in the order launchd and the network
+        // daemons send them: accepted and kept nowhere (nothing here routes packets).
+        case 0x80206910u:  // SIOCSIFFLAGS (struct ifreq, _IOW)
+        case 0x8020690cu:  // SIOCSIFADDR (_IOW, struct ifreq)
+        case 0x80206916u:  // SIOCSIFNETMASK (_IOW, struct ifreq)
+        case 0x8040691au:  // SIOCAIFADDR (_IOW, struct ifaliasreq: name + 3 sockaddrs, 64 bytes)
+        case 0x8080690cu:  // SIOCSIFADDR_IN6 (_IOW, struct in6_aliasreq, 128 bytes)
+        case 0x8080691au:  // SIOCAIFADDR_IN6 (_IOW, struct in6_aliasreq, 128 bytes)
+        case 0x80806919u:  // SIOCDIFADDR_IN6 (_IOW, struct in6_aliasreq, 128 bytes)
+        case 0xc0186955u:  // SIOCSDEFIFACE_IN6 (_IOWR, struct in6_ndifreq, 24 bytes)
           return Sys::ok();
       }
       if (struct stat img; (static_cast<uint32_t>(a[1]) & 0xff00) == ('d' << 8) &&
