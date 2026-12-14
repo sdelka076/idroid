@@ -1116,6 +1116,25 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         case 0x40046501u:  // SIOCGKEVID: the id of the last event
           if (a[2]) memset(gp<void>(a[2]), 0, 4);
           return Sys::ok();
+        case 0xc0206911u: {  // SIOCGIFFLAGS (struct ifreq: ifr_name[16], then ifr_flags at 16)
+          // launchd asks for an interface's flags right after it creates the system jobmgr,
+          // twice (in 0.7 s and 4.9 s), and os_assert_zero()s the answer: ENOTTY here is the
+          // "<Error>: assertion failed: 22G100: launchd + 336524 ...: 0x19" in its own log.
+          // There is no network stack in the guest, but the names it asks for are answered
+          // as an interface that is up and running: lo0 as the loopback, anything else as
+          // an Ethernet-like one. The name goes to the log so the next boot says which.
+          if (!a[2]) return Sys::fail(d::EFAULT_);
+          char nm[17];
+          memcpy(nm, gp<char>(a[2]), 16);
+          nm[16] = 0;
+          int16_t flags = strncmp(nm, "lo", 2) == 0 ? 0x8049 /*UP|LOOPBACK|RUNNING|MULTICAST*/
+                                                     : static_cast<int16_t>(0x8843);  // UP|BROADCAST|RUNNING|MULTICAST
+          memcpy(gp<uint8_t>(a[2]) + 16, &flags, 2);
+          ILOG(kMissing, "SIOCGIFFLAGS for %s -> %#x", nm, static_cast<unsigned>(static_cast<uint16_t>(flags)));
+          return Sys::ok();
+        }
+        case 0x80206912u:  // SIOCSIFFLAGS: an interface's flags, set: accepted and kept nowhere
+          return Sys::ok();
       }
       if (struct stat img; (static_cast<uint32_t>(a[1]) & 0xff00) == ('d' << 8) &&
                            fd_is_disk(static_cast<int>(a[0]), &img)) {

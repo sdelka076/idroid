@@ -776,7 +776,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(d::ENOENT_);
         return true;
       }
-      if ((family == 2 || family == 30) && a[1]) {
+      if (family == 2 && a[1]) {
         // AF_INET: the same swap bind() makes. Darwin's address bytes are the host's here
         // (network order in both), but the family field is not.
         struct sockaddr_in sin {};
@@ -785,6 +785,18 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         memcpy(&sin.sin_port, d + 2, 2);
         memcpy(&sin.sin_addr, d + 4, 4);
         *out = host(::connect(static_cast<int>(a[0]), reinterpret_cast<sockaddr*>(&sin), sizeof sin));
+        return true;
+      }
+      if (family == 30 && a[1]) {
+        // AF_INET6: Darwin's sockaddr_in6 and the host's agree from byte 2 on (port,
+        // flowinfo, the 16 address bytes, scope id); only the 1-byte length and family at 0
+        // become the host's 2-byte family. Building a sockaddr_in here instead (as this did)
+        // made every connect and bind on an AF_INET6 socket fail with EINVAL.
+        struct sockaddr_in6 sin6 {};
+        const uint8_t* d = gp<uint8_t>(a[1]);
+        sin6.sin6_family = AF_INET6;
+        memcpy(reinterpret_cast<uint8_t*>(&sin6) + 2, d + 2, sizeof sin6 - 2);
+        *out = host(::connect(static_cast<int>(a[0]), reinterpret_cast<sockaddr*>(&sin6), sizeof sin6));
         return true;
       }
       ILOG(kMissing, "connect family %d", family);
@@ -833,14 +845,29 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         // Darwin's sockaddr and the host's agree on AF_INET: 2-byte family at 0 there, 1-byte
         // length then 1-byte family here. The bytes after the family differ, so the port and
         // address are swapped into the host's shape before the call.
-        struct sockaddr_in sin {};
-        const uint8_t* d = gp<uint8_t>(a[1]);
-        sin.sin_family = AF_INET;
-        // Darwin: len(0) family(1) port(2..3) addr(4..7). Host: family(0..1) port(2..3) addr(4..7).
-        memcpy(&sin.sin_port, d + 2, 2);
-        memcpy(&sin.sin_addr, d + 4, 4);
+        //
+        // AF_INET6 is the other way round: Darwin's sockaddr_in6 and the host's are the same
+        // from byte 2 on (port, flowinfo, 16 address bytes, scope id), only the 1-byte length
+        // and family at 0 become the host's 2-byte family. This branch used to build a
+        // sockaddr_in for both families, so binding an AF_INET6 socket (launchd's own
+        // networking: the ftp-proxy-embedded listener) gave EINVAL, and that EINVAL in turn
+        // was the "<Error>: assertion failed ... launchd + 335568 ...: 0x16" in the log.
         const int fd = static_cast<int>(a[0]);
-        int r = ::bind(fd, reinterpret_cast<sockaddr*>(&sin), sizeof sin);
+        const uint8_t* d = gp<uint8_t>(a[1]);
+        int r;
+        if (family == 30) {
+          struct sockaddr_in6 sin6 {};
+          sin6.sin6_family = AF_INET6;
+          memcpy(reinterpret_cast<uint8_t*>(&sin6) + 2, d + 2, sizeof sin6 - 2);
+          r = ::bind(fd, reinterpret_cast<sockaddr*>(&sin6), sizeof sin6);
+        } else {
+          struct sockaddr_in sin {};
+          // Darwin: len(0) family(1) port(2..3) addr(4..7). Host: family(0..1) port(2..3) addr(4..7).
+          sin.sin_family = AF_INET;
+          memcpy(&sin.sin_port, d + 2, 2);
+          memcpy(&sin.sin_addr, d + 4, 4);
+          r = ::bind(fd, reinterpret_cast<sockaddr*>(&sin), sizeof sin);
+        }
         // The descriptor may not be a socket at all -- launchd's own log has bind() called on a
         // descriptor it opened /private/etc/hosts on. ENOTSOCK is the answer a caller can act
         // on, and EAFNOSUPPORT is not.
