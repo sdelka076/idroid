@@ -864,24 +864,43 @@ void signals_dump_guest_threads() {
 // something that never comes, or spinning in guest code forever. The dump names what each
 // thread waits in; each process at most once every five minutes, so an idle daemon costs one
 // dump and not one every second.
-// --dump PROG[:SECONDS]: the program's threads, every SECONDS (default 60) for as long as it
-// runs. A program that never goes silent -- one whose threads keep making calls in a loop --
-// is the case the silence watchdog cannot see, and the one where a thread dump says most.
-static char g_dump_prog[128];
+// --dump PROG[,PROG...][:SECONDS]: the programs' threads, every SECONDS (default 60) for as
+// long as they run. A program that never goes silent -- one whose threads keep making calls
+// in a loop -- is the case the silence watchdog cannot see, and the one where a thread dump
+// says most.
+static char g_dump_progs[256];
 static int g_dump_period_ms = 60 * 1000;
 static bool g_dump_any = false;  // --dump with no program: every program, one dump each
 
 void signals_set_dump_program(const char* spec) {
-  const char* colon = spec ? strchr(spec, ':') : nullptr;
-  size_t n = colon ? static_cast<size_t>(colon - spec) : (spec ? strlen(spec) : 0);
-  if (n >= sizeof g_dump_prog) n = sizeof g_dump_prog - 1;
-  memcpy(g_dump_prog, spec, n);
-  g_dump_prog[n] = 0;
-  if (colon) {
-    int sec = atoi(colon + 1);
-    if (sec >= 1) g_dump_period_ms = sec * 1000;
+  int sec = 0;
+  {
+    const char* colon = spec ? strchr(spec, ':') : nullptr;
+    if (colon) {
+      sec = atoi(colon + 1);
+      size_t n = static_cast<size_t>(colon - spec);
+      if (n >= sizeof g_dump_progs) n = sizeof g_dump_progs - 1;
+      memcpy(g_dump_progs, spec, n);
+      g_dump_progs[n] = 0;
+    } else {
+      snprintf(g_dump_progs, sizeof g_dump_progs, "%s", spec ? spec : "");
+    }
   }
-  g_dump_any = n == 0;
+  if (sec >= 1) g_dump_period_ms = sec * 1000;
+  g_dump_any = g_dump_progs[0] == 0 || strcmp(g_dump_progs, "all") == 0;
+}
+
+// Whether `base` is one of the --dump programs (a comma-separated list of names).
+static bool dump_named(const char* base) {
+  if (g_dump_any || !g_dump_progs[0]) return false;
+  size_t n = strlen(base);
+  for (const char* p = g_dump_progs; *p;) {
+    const char* e = strchr(p, ',');
+    size_t len = e ? static_cast<size_t>(e - p) : strlen(p);
+    if (len == n && strncmp(p, base, n) == 0) return true;
+    p += len + (e ? 1 : 0);
+  }
+  return false;
 }
 
 void signals_stall_watchdog() {
@@ -909,7 +928,7 @@ void signals_stall_watchdog() {
   const int silence = static_cast<int>((ms - last_change_ms) / 1000);
   const char* base = strrchr(g_exe_path, '/');
   base = base ? base + 1 : g_exe_path;
-  bool named = g_dump_prog[0] && strcmp(base, g_dump_prog) == 0;
+  bool named = dump_named(base);
   const char* why = nullptr;
   int period_ms = 0;
   if (named) {
@@ -925,8 +944,10 @@ void signals_stall_watchdog() {
   if (period_ms == 0 && dumped_ms >= 0) return;  // a silent program: once per episode
   if (period_ms > 0 && dumped_ms >= 0 && ms - dumped_ms < period_ms) return;
   dumped_ms = ms;
+  // g_exe_path, not proc::path_of: that one takes the process table's shared lock, and a guest
+  // thread stuck in the kernel holding it would keep this timer thread from saying anything.
   char name[1024];
-  proc::path_of(proc::self_pid(), name, sizeof name);
+  snprintf(name, sizeof name, "%s", g_exe_path);
   if (silence >= kSilenceSec)
     ILOG(kLoad, "ikernel: pid %d (%s): no system call for %d s (%u so far, --dump %s): what its threads wait in:",
          proc::self_pid(), name, silence, static_cast<unsigned>(traps), base);
