@@ -51,6 +51,8 @@ int32_t volume_dev(const char* host_path);
 int32_t volume_dev(int fd);
 
 const char* bsd_name(int num);
+// Every trap this process has taken (signals_stall_watchdog samples it once a second).
+uint32_t trap_count();
 
 // The last calls guest pid 1 made, in order, for a report when it stops (trap.cpp keeps them).
 void dump_pid1_ring();

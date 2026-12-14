@@ -418,6 +418,7 @@ void* timer_main(void*) {
       uint64_t now = now_abs(), sec = ns_to_abs(1000000000ull);
       if (now >= watchdog_at) {
         wl_watchdog();
+        signals_stall_watchdog();
         watchdog_at = now_abs() + sec;
       }
       if (next == UINT64_MAX || next > watchdog_at) next = watchdog_at;

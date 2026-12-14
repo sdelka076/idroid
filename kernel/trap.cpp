@@ -32,6 +32,10 @@ Ring& calls_ring() {
   return ring;
 }
 
+// Every trap this process has taken, for the stall watchdog (signals_stall_watchdog): a
+// program whose count stops moving for many seconds is not making progress.
+std::atomic<uint32_t> g_trap_count{0};
+
 // Mach traps whose answer is a kern_return_t (0 = success). Others return a port name or a
 // count (thread_self_trap, mach_reply_port, mk_timer_create, ...), and a non-zero answer from
 // those is not a refusal.
@@ -109,7 +113,10 @@ const char* mach_name(int n) {
   return "?";
 }
 
+uint32_t trap_count() { return g_trap_count.load(std::memory_order_relaxed); }
+
 void dispatch(ucontext_t* uc) {
+  g_trap_count.fetch_add(1, std::memory_order_relaxed);
   // Probes go in once the program is past its start (dyld maps over the cache's pages).
   probe_tick();
   Ctx c{uc, current_thread()};
@@ -175,7 +182,9 @@ void dispatch(ucontext_t* uc) {
       rec.known = mach_name(n) != nullptr && strcmp(mach_name(n), "?") != 0;
       rec.mach = true;
     }
+    if (c.th) { c.th->cur_num = n; c.th->cur_kind = 2; }
     uint64_t kr = mach(c, n, a);
+    if (c.th) c.th->cur_kind = 0;
     {
       Rec& rec = ring.recs[slot];
       // Only the traps that answer a kern_return_t have a refusal to report; the value under
@@ -227,7 +236,9 @@ void dispatch(ucontext_t* uc) {
     rec.known = bsd_name(n) != nullptr;
     rec.mach = false;
   }
+  if (c.th) { c.th->cur_num = n; c.th->cur_kind = 1; }
   Sys r = bsd(c, n, a);
+  if (c.th) c.th->cur_kind = 0;
   {
     Rec& rec = ring.recs[slot];
     rec.err = r.err; rec.result = r.v0;

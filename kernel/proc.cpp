@@ -269,6 +269,8 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   // An execve's call does not return to the old image: the thread is in no call.
   th->in_call = nullptr;
   th->call_state = 0;
+  th->cur_kind = 0;
+  th->cur_num = 0;
   th->suspend_count = 0;
   th->stopped = 0;
 

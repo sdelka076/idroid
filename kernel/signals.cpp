@@ -6,6 +6,7 @@
 #include <linux/seccomp.h>
 #include <fcntl.h>
 #include <time.h>
+#include <cstdio>
 #include <cstdlib>
 #include <signal.h>
 #include <sys/mman.h>
@@ -320,6 +321,8 @@ ThreadHost* thread_prepare() {
   th->stopped = 0;
   th->stopped_uc = nullptr;
   th->call_state = 0;
+  th->cur_num = 0;
+  th->cur_kind = 0;
   g_tls_th = th;
   live_add(th);
   stack_t ss{};
@@ -366,6 +369,17 @@ bool image_at(uint64_t pc, char* name, size_t cap, uint64_t* off) {
   return false;
 }
 
+namespace {
+// Two words of guest memory that may not be mapped, read without faulting the kernel: a
+// frame-pointer walk of a thread of a stalled program (the stall watchdog dumps threads that
+// are running anything at all) must not end the process it is describing.
+bool read_guest_words(uint64_t addr, uint64_t* out, size_t n) {
+  iovec local = {out, n * 8}, remote = {reinterpret_cast<void*>(addr), n * 8};
+  return process_vm_readv(static_cast<pid_t>(syscall(SYS_getpid)), &local, 1, &remote, 1, 0) ==
+         static_cast<ssize_t>(n * 8);
+}
+}  // namespace
+
 void log_guest_frames(uint64_t fp) {
   // Frame-pointer walk through guest frames, each named by the image that holds it. A bare
   // address is what made a whole boot's reports unreadable: 31 frames of 0x18ab... say
@@ -373,7 +387,9 @@ void log_guest_frames(uint64_t fp) {
   // trapped -- and that is the one thing a reader wants (a crash in libc++abi's abort() is a
   // daemon that gave up; a crash in another library is a fault of ours).
   for (int i = 0; i < 32 && vm::in_guest(fp) && (fp & 7) == 0; ++i) {
-    uint64_t next = reinterpret_cast<uint64_t*>(fp)[0], ret = reinterpret_cast<uint64_t*>(fp)[1];
+    uint64_t f[2];
+    if (!read_guest_words(fp, f, 2)) break;
+    uint64_t next = f[0], ret = f[1];
     uint64_t pc = ret & 0x0000007FFFFFFFFFull;
     char image[192] = "";
     uint64_t off = 0;
@@ -777,38 +793,56 @@ bool emulate_sysreg(ucontext_t* uc) {
   return true;
 }
 
+// Sends kDumpSignal to every thread of this process but `self`, one at a time so that their
+// lines (the /proc/self/task enumeration turns the signal to them on the spot) do not mix.
+void spread_dump_signal(int self) {
+  int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  char buf[4096];
+  for (long n; fd >= 0 && (n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;) {
+    for (long at = 0; at < n;) {
+      // linux_dirent64: ino, off, reclen (u16 at 16), type, name (at 19)
+      uint16_t len;
+      memcpy(&len, buf + at + 16, 2);
+      int tid = atoi(buf + at + 19);
+      at += len;
+      if (tid <= 0 || tid == self) continue;
+      if (syscall(SYS_tgkill, syscall(SYS_getpid), tid, kDumpSignal) == 0) {
+        struct timespec ts = {0, 20 * 1000 * 1000};
+        nanosleep(&ts, nullptr);
+      }
+    }
+  }
+  if (fd >= 0) close(fd);
+}
+
 // kDumpSignal. The thread the process's signal reaches sends it on to each of the others,
 // one at a time so that their lines do not mix, and then answers for itself.
 void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
   int saved = errno;
   int self = static_cast<int>(gettid());
-  if (si->si_code == SI_USER) {
-    int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    char buf[4096];
-    for (long n; fd >= 0 && (n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;) {
-      for (long at = 0; at < n;) {
-        // linux_dirent64: ino, off, reclen (u16 at 16), type, name (at 19)
-        uint16_t len;
-        memcpy(&len, buf + at + 16, 2);
-        int tid = atoi(buf + at + 19);
-        at += len;
-        if (tid <= 0 || tid == self) continue;
-        if (syscall(SYS_tgkill, syscall(SYS_getpid), tid, kDumpSignal) == 0) {
-          struct timespec ts = {0, 20 * 1000 * 1000};
-          nanosleep(&ts, nullptr);
-        }
-      }
-    }
-    if (fd >= 0) close(fd);
-  }
-  ThreadHost* th = current_thread();
+  if (si->si_code == SI_USER) spread_dump_signal(self);
+  // Not current_thread() alone: on a thread that is not a guest thread (no alternate stack)
+  // the frame-address probe could touch a guard page; g_tls_th is only set where it is valid.
+  ThreadHost* th = g_tls_th;
+  if (!th && vm::in_guest(uc->uc_mcontext.pc)) th = current_thread();
   ucontext_t* g = vm::in_guest(uc->uc_mcontext.pc) ? uc : th ? th->in_call : nullptr;
   if (!g) {
     logf("ikernel: thread %d (%s pid %d): not in guest code", self, g_exe_path, proc::self_pid());
   } else {
     auto& m = g->uc_mcontext;
+    // The call the thread is waiting in, when trap.cpp set it: the thread dump of a stalled
+    // program has to name the call, or every line says only "in a call".
+    char what[96];
+    if (th && th->cur_kind) {
+      const bool mach = th->cur_kind == 2;
+      const char* name = mach ? trap::mach_name(th->cur_num) : trap::bsd_name(th->cur_num);
+      snprintf(what, sizeof what, "in a call %s %s (%d)", mach ? "mach" : "bsd", name ? name : "?",
+               th->cur_num);
+    } else {
+      snprintf(what, sizeof what, "%s", g == uc ? "running" : "in a call");
+    }
     logf("ikernel: thread %d (%s pid %d): %s pc %#llx lr %#llx x16 %lld x0 %#llx x1 %#llx x2 %#llx", self,
-         g_exe_path, proc::self_pid(), g == uc ? "running" : "in a call", (unsigned long long)m.pc,
+         g_exe_path, proc::self_pid(), what, (unsigned long long)m.pc,
          (unsigned long long)m.regs[30], (long long)m.regs[16], (unsigned long long)m.regs[0],
          (unsigned long long)m.regs[1], (unsigned long long)m.regs[2]);
     log_guest_frames(m.regs[29]);
@@ -817,6 +851,48 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
 }
 
 }  // namespace
+
+void signals_dump_guest_threads() {
+  int saved = errno;
+  spread_dump_signal(static_cast<int>(gettid()));
+  errno = saved;
+}
+
+// A program that has been making system calls and then makes none for this long is stuck:
+// not sleeping on a timer (a timer wakeup is not a call, but a program that waits on one
+// still takes the calls that re-arm it and that handle its wakeup), but waiting for
+// something that never comes, or spinning in guest code forever. The dump names what each
+// thread waits in; each process at most once every five minutes, so an idle daemon costs one
+// dump and not one every second.
+void signals_stall_watchdog() {
+  constexpr int kSilenceSec = 20;
+  constexpr int64_t kBetweenDumpsMs = 300 * 1000;  // a process is dumped at most this often
+  static bool have_sample = false;
+  static uint32_t last_traps = 0;
+  static int64_t last_change_ms = 0;
+  static int64_t dumped_ms = -1;
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  const int64_t ms = static_cast<int64_t>(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+  const uint32_t traps = trap::trap_count();
+  if (!have_sample || traps != last_traps) {
+    have_sample = true;
+    last_traps = traps;
+    last_change_ms = ms;
+    return;
+  }
+  if (traps == 0 || proc::self_pid() == 1) return;  // launchd's silence is not a stall
+  const int silence = static_cast<int>((ms - last_change_ms) / 1000);
+  if (silence < kSilenceSec) return;
+  if (dumped_ms >= 0 && ms - dumped_ms < kBetweenDumpsMs) return;
+  if (!log_on(Log::kLoad)) return;
+  dumped_ms = ms;
+  char name[1024];
+  proc::path_of(proc::self_pid(), name, sizeof name);
+  ILOG(kLoad, "ikernel: pid %d (%s): no system call for %d s (%u so far): what its threads wait in:",
+       proc::self_pid(), name, silence, static_cast<unsigned>(traps));
+  signals_dump_guest_threads();
+}
 
 extern "C" ThreadHost* idroid_thread_host_for_enter() {
   // Always prefer host TLS (set in thread_prepare): calling current_thread() from a

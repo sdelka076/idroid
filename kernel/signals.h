@@ -26,6 +26,12 @@ struct ThreadHost {
   uint64_t tmp_x16;     // +72: fast-svc scratch for guest x16 (entry.S / trampoline)
   alignas(16) uint64_t fast_q[64];  // +80: saved guest q0..q31 (512 bytes)
   alignas(16) ucontext_t fast_uc;   // +592: guest register frame for userspace fast svc
+  // The system call this thread is in right now (trap.cpp sets it around the call and clears
+  // it on return), for a thread dump: cur_kind 0 none, 1 a BSD call, 2 a Mach trap, numbered
+  // cur_num. A process whose threads all wait in calls is a process that has stopped making
+  // progress; this says in which call each one waits.
+  int32_t cur_num;
+  int32_t cur_kind;
   // Mach thread_suspend from another thread of the process (thread_suspend_port): the
   // suspends outstanding, and whether the thread stands still for them, with the guest
   // registers it stands with. Futex words.
@@ -72,6 +78,15 @@ int deliver_signal(int linuxSig, int32_t guestTid);   // guestTid 0: any thread
 // (the program counter and the frames' return addresses; in a system call, the call's).
 // For a system that has stopped doing something: what each thread waits in.
 inline constexpr int kDumpSignal = 30;  // SIGPWR, which no guest signal maps to
+// The same, from inside the process: sends kDumpSignal to each guest thread of this process,
+// and each logs itself.
+void signals_dump_guest_threads();
+// The stall watchdog, called once a second from the kernel's timer thread in each process:
+// a program that has made many system calls and then none for twenty seconds is not merely
+// waiting on a timer -- it is stuck, or waiting for something that never comes. Dumps the
+// process's threads once for each silence (a boot's SpringBoard went quiet at 141 s and never
+// posted finishedstartup, and nothing in the log said what its threads were waiting in).
+void signals_stall_watchdog();
 
 // Mach thread_suspend, thread_resume and thread_get_state on a thread of this process named
 // by its thread port (in this process's space), as a garbage collector stops the world with
