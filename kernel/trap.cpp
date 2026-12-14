@@ -15,8 +15,8 @@
 namespace idroid::trap {
 namespace {
 
-// The last calls the system's launchd made (see the ring in trap()): what it was doing when it
-// stopped. Written and read on one thread of one process, so no lock.
+// The last calls a process made (see the ring in trap()): what it was doing when it stopped.
+// Written and read on the one host thread that runs the guest process, so no lock.
 constexpr int kRing = 24;
 struct Rec {
   int num;         // the syscall number
@@ -26,8 +26,8 @@ struct Rec {
   bool known;      // false: a number bsd_name() has no name for (an unimplemented call)
 };
 struct Ring { Rec recs[kRing]; int next; };
-Ring& pid1_ring() {
-  static Ring ring;
+Ring& calls_ring() {
+  static thread_local Ring ring;
   return ring;
 }
 
@@ -132,16 +132,16 @@ void dispatch(ucontext_t* uc) {
   ILOG(kEnter, "[%d] > %s(%#llx, %#llx, %#llx, %#llx)", c.th ? c.th->host_tid : 0, bsd_name(n),
        (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3]);
   if (log_on(Log::kTrap) && log_on(Log::kCaller)) log_frames(c.th ? c.th->host_tid : 0, uc);
-  // The last calls the system's launchd made before it stopped. It stops on an assertion of its
-  // own (launchd + 333176 : 0xf) that names no call, and there are no symbols -- but the calls it
-  // made on its last breath say what it was waiting on, and every one the kernel answered with an
-  // error is where the two sides stopped agreeing. Guarded by the pid, so other processes pay one
-  // compare.
+  // The last calls a process made before it stopped. launchd stops on an assertion of its own
+  // (launchd + 333176 : 0xf) that names no call, and there are no symbols -- but the calls it made
+  // on its last breath say what it was waiting on, and every one the kernel answered with an error
+  // is where the two sides stopped agreeing. The same ring serves every process: the one that
+  // ends with a failing status prints it (see proc::on_exit), which is how a daemon that decides
+  // to exit says which of its calls the kernel would not answer.
   const bool pid1 = proc::self_pid() == 1;
-  int slot = -1;
-  if (pid1) {
-    Ring& ring = pid1_ring();
-    slot = ring.next++ % kRing;
+  Ring& ring = calls_ring();
+  const int slot = ring.next++ % kRing;
+  {
     Rec& rec = ring.recs[slot];
     rec.num = n;
     for (int i = 0; i < 4; ++i) rec.a[i] = a[i];
@@ -149,14 +149,14 @@ void dispatch(ucontext_t* uc) {
     rec.known = bsd_name(n) != nullptr;
   }
   Sys r = bsd(c, n, a);
-  if (pid1) {
-    Rec& rec = pid1_ring().recs[slot];
+  {
+    Rec& rec = ring.recs[slot];
     rec.err = r.err; rec.result = r.v0;
     // The calls pid 1 was refused, with all their arguments in the log as they happen: the ring
     // below is printed only when it aborts, and by then twenty calls have pushed the ones that
     // matter out of it. "Operation not supported (45)" in launchd's own log names no call; this
     // names the call and its arguments, which is the difference between a warning and a lead.
-    if (r.err) {
+    if (pid1 && r.err) {
       logf("ikernel: pid 1 %s(%#llx, %#llx, %#llx, %#llx, %#llx, %#llx) -> errno %d",
            bsd_name(n) ? bsd_name(n) : "(no name)", (unsigned long long)a[0], (unsigned long long)a[1],
            (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)a[4],
@@ -192,10 +192,20 @@ void guest_crashed(int sig) {
   _exit(128 + sig);
 }
 
-void dump_pid1_ring() {
-  Ring& ring = pid1_ring();
+void dump_pid1_ring() { dump_calls_ring("pid 1"); }
+
+bool calls_ring_has_refusal() {
+  Ring& ring = calls_ring();
   const int count = ring.next < kRing ? ring.next : kRing;
-  logf("  pid 1's last %d calls, oldest first (n, arguments, answer):", count);
+  for (int i = 0; i < count; ++i)
+    if (ring.recs[(ring.next + kRing - count + i) % kRing].err) return true;
+  return false;
+}
+
+void dump_calls_ring(const char* who) {
+  Ring& ring = calls_ring();
+  const int count = ring.next < kRing ? ring.next : kRing;
+  logf("  %s's last %d calls, oldest first (n, arguments, answer):", who, count);
   for (int i = 0; i < count; ++i) {
     const Rec& r = ring.recs[(ring.next + kRing - count + i) % kRing];
     const char* name = bsd_name(r.num);

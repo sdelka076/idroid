@@ -54,6 +54,11 @@ const char* bsd_name(int num);
 
 // The last calls guest pid 1 made, in order, for a report when it stops (trap.cpp keeps them).
 void dump_pid1_ring();
+// The same ring for any other process: printed when it ends with a failing status.
+void dump_calls_ring(const char* who);
+// Whether any of those calls was refused: a process that ends only on such a call is worth a
+// report, and the run of ordinary exits (xpcproxy, short-lived helpers) is not.
+bool calls_ring_has_refusal();
 const char* mach_name(int num);
 
 }  // namespace idroid::trap

@@ -26,6 +26,7 @@
 #include "shm.h"
 #include "signals.h"
 #include "threads.h"
+#include "trap.h"
 #include "vm.h"
 
 namespace idroid {
@@ -319,6 +320,14 @@ void on_exit(int status) {
     shm::Hold h(g->lock);
     self().status = status;
     self().exited = true;  // its task slot may be reused; the entry waits for the reaper
+  }
+  // A daemon that ends with a failing status is where a boot stalls: it says nothing about why,
+  // and the launchd that restarts it asserts on the retry and takes the system with it. Its last
+  // calls name the call the kernel would not answer -- the one thing an exit status cannot show.
+  if (self().pid != 1 && status != 0 && log_on(Log::kLoad) && trap::calls_ring_has_refusal()) {
+    char who[64];
+    snprintf(who, sizeof who, "pid %d (%s)", self().pid, self().path);
+    trap::dump_calls_ring(who);
   }
   shm::wake_all(&g->events);
   ipc::task_destroy(self().task);
