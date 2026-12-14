@@ -901,8 +901,29 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
   // Unconditional, because this is the one line that says whether the guest's picture reached
   // the link at all: the 10:38 boot swaps four times and the panel counts one frame, and the
   // line that would have said which end was silent was behind a log flag that is off.
-  logf("framebuffer: swap %u shows surface %u (%ux%u), the host composes it: %s",
-       swap_id, surface_id, g_front.picture.width, g_front.picture.height, on_host ? "yes" : "no");
+  {
+    // What is in the picture, because this is the question nothing in this log could answer:
+    // the 12-13 10:50 boot takes the CPU path for all four swaps, sends one frame and then no
+    // more, and a frame skipped for being the same picture again and a surface that was never
+    // drawn into look exactly alike. Non-zero bytes, and a hash of them: all zeroes is a
+    // surface nobody painted, a hash that never moves is a painter that never painted twice.
+    const hostlink::Picture& pic = g_front.picture;
+    uint64_t h = 0xcbf29ce484222325ull;
+    size_t nonzero = 0;
+    if (pic.bgra && pic.height && pic.bytes_per_row) {
+      for (uint32_t y = 0; y < pic.height; ++y) {
+        const uint8_t* row = pic.bgra + static_cast<size_t>(y) * pic.bytes_per_row;
+        for (uint32_t x = 0; x < pic.width * 4; ++x) {
+          const uint8_t b = row[x];
+          h = (h ^ b) * 0x100000001b3ull;
+          if (b) ++nonzero;
+        }
+      }
+    }
+    logf("framebuffer: swap %u shows surface %u (%ux%u), the host composes it: %s; %zu bytes not zero,"
+         " picture %#llx", swap_id, surface_id, pic.width, pic.height, on_host ? "yes" : "no", nonzero,
+         (unsigned long long)h);
+  }
   hostlink::changed(on_host);
 }
 
