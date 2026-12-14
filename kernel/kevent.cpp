@@ -697,13 +697,13 @@ int apply(int kq, const Kev& c) {
 // Produces the event for an active knote; false if it is no longer active.
 // The debounce check of workloop changes: *addr & mask must still be value.
 bool wl_stale(const Kev& c) {
-  // Only a workloop *change* is debounced. A thread request (NOTE_WL_THREAD_REQUEST) carries
-  // the dispatch queue's state address in ext[1] for a different purpose -- the lock owner --
-  // and comparing the word there against a "want" that was written by a change gives ESTALE
-  // for every request ever made. That is what the 02:28 boot logs seven times ("have
-  // 0x1ffea3… want 0x1ffe20…"), four of them thread requests, the last one 0.001 s before
-  // launchd's 0xf abort. XNU returns ESTALE only for changes.
-  if (c.fflags & NOTE_WL_THREAD_REQUEST) return false;
+  // XNU debounces a thread request the same way as any other change: filt_wlupdate() runs the
+  // compare for every operation, NOTE_WL_THREAD_REQUEST included (kern_event.c, EV_EXTIDX_WL_ADDR
+  // / MASK / VALUE are filled by libdispatch's _dispatch_kq_fill_workloop_event, where ext[1] is
+  // &dq->dq_state and ext[3] the state it saw). An earlier build skipped this check here on the
+  // belief that the field meant something else for a request; the result was a thread handed out
+  // for a queue that had already drained, and libdispatch's drain_try_lock_wlh() then aborted in
+  // the guest: "BUG IN LIBDISPATCH: Invalid wlh state" (runningboardd, 123.9 s of the 11:28 boot).
   uint64_t addr = c.ext[1];
   if (!addr) return false;
   uint64_t cur;
@@ -1008,6 +1008,13 @@ int apply_workloop(int kq, const Kev& c) {
   }
   bool stale = wl_stale(c);
   record(stale ? 'S' : 'W', kq, c, static_cast<int>(q.owner));
+  // XNU filt_wlupdate() returns ESTALE before Phase 2: a stale change touches no ownership and
+  // asks for no thread. With NOTE_WL_IGNORE_ESTALE it is dropped silently (libdispatch sets it
+  // on async enqueues and redrives on its own).
+  if (stale) {
+    if (c.fflags & NOTE_WL_IGNORE_ESTALE) return 0;
+    return 70;  // ESTALE
+  }
   if (c.fflags & NOTE_WL_DISCOVER_INTERMEDIATE) {
     // iOS 17+/27+ libdispatch emits fflags=0x388 (NOTE_WL_SYNC_WAKE | NOTE_WL_DISCOVER_OWNER |
     // NOTE_WL_IGNORE_ESTALE | 0x200) when waiting on a child queue targeting this workloop
@@ -1017,7 +1024,7 @@ int apply_workloop(int kq, const Kev& c) {
     // wake the intermediate thread prematurely.
     return 0;
   }
-  if (!stale && (c.fflags & NOTE_WL_DISCOVER_OWNER) && c.ext[1]) {
+  if ((c.fflags & NOTE_WL_DISCOVER_OWNER) && c.ext[1]) {
     uint64_t cur;
     memcpy(&cur, reinterpret_cast<void*>(c.ext[1]), 8);
     uint32_t name = static_cast<uint32_t>(cur) & ~3u;
@@ -1042,16 +1049,6 @@ int apply_workloop(int kq, const Kev& c) {
         break;
       }
     }
-  }
-  if (stale) {
-    // XNU: with NOTE_WL_IGNORE_ESTALE a stale change is dropped silently (no activation).
-    if (c.fflags & NOTE_WL_IGNORE_ESTALE) return 0;
-    uint64_t cur;
-    memcpy(&cur, reinterpret_cast<void*>(c.ext[1]), 8);
-    // A change is dropped rather than delivered; that is what XNU does and it is not a
-    // missing feature, so it does not belong in the console's "not implemented" lines.
-    (void)cur;
-    return 70;  // ESTALE
   }
   int i = find(kq, c.ident, EVFILT_WORKLOOP, 0, false);
   if (c.fflags & NOTE_WL_THREAD_REQUEST) {
