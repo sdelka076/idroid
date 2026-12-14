@@ -417,8 +417,10 @@ void* timer_main(void*) {
     {
       uint64_t now = now_abs(), sec = ns_to_abs(1000000000ull);
       if (now >= watchdog_at) {
-        wl_watchdog();
+        // The stall dump before wl_watchdog: that one takes the kevent lock, and a thread
+        // stuck inside kevent holding it would keep this timer thread from ever dumping.
         signals_stall_watchdog();
+        wl_watchdog();
         watchdog_at = now_abs() + sec;
       }
       if (next == UINT64_MAX || next > watchdog_at) next = watchdog_at;

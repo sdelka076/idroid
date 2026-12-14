@@ -132,6 +132,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--gpu-not") && i + 1 < argc) gpu::keep_from(argv[++i]);
     else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
     else if (!strcmp(argv[i], "--only") && i + 1 < argc) snprintf(g_log_only, sizeof g_log_only, "%s", argv[++i]);
+    else if (!strcmp(argv[i], "--dump") && i + 1 < argc) idroid::signals_set_dump_program(argv[++i]);
     else usage();
   }
   if (!root || i >= argc) usage();

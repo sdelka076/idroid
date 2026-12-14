@@ -864,11 +864,33 @@ void signals_dump_guest_threads() {
 // something that never comes, or spinning in guest code forever. The dump names what each
 // thread waits in; each process at most once every five minutes, so an idle daemon costs one
 // dump and not one every second.
+// --dump PROG[:SECONDS]: the program's threads, every SECONDS (default 60) for as long as it
+// runs. A program that never goes silent -- one whose threads keep making calls in a loop --
+// is the case the silence watchdog cannot see, and the one where a thread dump says most.
+static char g_dump_prog[128];
+static int g_dump_period_ms = 60 * 1000;
+static bool g_dump_any = false;  // --dump with no program: every program, one dump each
+
+void signals_set_dump_program(const char* spec) {
+  const char* colon = spec ? strchr(spec, ':') : nullptr;
+  size_t n = colon ? static_cast<size_t>(colon - spec) : (spec ? strlen(spec) : 0);
+  if (n >= sizeof g_dump_prog) n = sizeof g_dump_prog - 1;
+  memcpy(g_dump_prog, spec, n);
+  g_dump_prog[n] = 0;
+  if (colon) {
+    int sec = atoi(colon + 1);
+    if (sec >= 1) g_dump_period_ms = sec * 1000;
+  }
+  g_dump_any = n == 0;
+}
+
 void signals_stall_watchdog() {
   constexpr int kSilenceSec = 20;
-  constexpr int64_t kBetweenDumpsMs = 300 * 1000;  // a process is dumped at most this often
+  constexpr int kFirstDumpAfterMs = 150 * 1000;  // every program: one dump, 150 s in
+  constexpr int64_t kBetweenDumpsMs = 60 * 1000;  // and never two dumps within a minute
   static bool have_sample = false;
   static uint32_t last_traps = 0;
+  static int64_t first_ms = -1;
   static int64_t last_change_ms = 0;
   static int64_t dumped_ms = -1;
   struct timespec now;
@@ -879,18 +901,38 @@ void signals_stall_watchdog() {
     have_sample = true;
     last_traps = traps;
     last_change_ms = ms;
+    if (first_ms < 0 && traps > 0) first_ms = ms;
     return;
   }
-  if (traps == 0 || proc::self_pid() == 1) return;  // launchd's silence is not a stall
-  const int silence = static_cast<int>((ms - last_change_ms) / 1000);
-  if (silence < kSilenceSec) return;
+  if (traps == 0 || proc::self_pid() == 1 || !log_on(Log::kLoad)) return;
   if (dumped_ms >= 0 && ms - dumped_ms < kBetweenDumpsMs) return;
-  if (!log_on(Log::kLoad)) return;
+  const int silence = static_cast<int>((ms - last_change_ms) / 1000);
+  const char* base = strrchr(g_exe_path, '/');
+  base = base ? base + 1 : g_exe_path;
+  bool named = g_dump_prog[0] && strcmp(base, g_dump_prog) == 0;
+  const char* why = nullptr;
+  int period_ms = 0;
+  if (named) {
+    why = "asked for with --dump";
+    period_ms = g_dump_period_ms;
+  } else if (silence >= kSilenceSec) {
+    why = "silent";
+  } else if (g_dump_any && first_ms >= 0 && ms - first_ms >= kFirstDumpAfterMs) {
+    why = "one dump of every program";
+    period_ms = 24 * 3600 * 1000;
+  }
+  if (!why) return;
+  if (period_ms == 0 && dumped_ms >= 0) return;  // a silent program: once per episode
+  if (period_ms > 0 && dumped_ms >= 0 && ms - dumped_ms < period_ms) return;
   dumped_ms = ms;
   char name[1024];
   proc::path_of(proc::self_pid(), name, sizeof name);
-  ILOG(kLoad, "ikernel: pid %d (%s): no system call for %d s (%u so far): what its threads wait in:",
-       proc::self_pid(), name, silence, static_cast<unsigned>(traps));
+  if (silence >= kSilenceSec)
+    ILOG(kLoad, "ikernel: pid %d (%s): no system call for %d s (%u so far, --dump %s): what its threads wait in:",
+         proc::self_pid(), name, silence, static_cast<unsigned>(traps), base);
+  else
+    ILOG(kLoad, "ikernel: pid %d (%s): %u calls, last %d s ago (%s): what its threads wait in:",
+         proc::self_pid(), name, static_cast<unsigned>(traps), silence, why);
   signals_dump_guest_threads();
 }
 

@@ -87,6 +87,9 @@ void signals_dump_guest_threads();
 // process's threads once for each silence (a boot's SpringBoard went quiet at 141 s and never
 // posted finishedstartup, and nothing in the log said what its threads were waiting in).
 void signals_stall_watchdog();
+// --dump PROG[:SECONDS]: PROG's threads are dumped every SECONDS (60) from then on, whether
+// it is silent or not; an empty PROG dumps every program once, 150 s after its first call.
+void signals_set_dump_program(const char* spec);
 
 // Mach thread_suspend, thread_resume and thread_get_state on a thread of this process named
 // by its thread port (in this process's space), as a garbage collector stops the world with
