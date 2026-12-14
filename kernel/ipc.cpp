@@ -1582,8 +1582,10 @@ uint32_t port_construct(uint64_t options_ptr, uint64_t context) {
 
 int port_destruct(uint32_t name, int32_t srdelta, uint64_t) {
   IpcHold h;
+  if (name == 0 || name == kDead) return 15;  // XNU: !MACH_PORT_VALID -> KERN_INVALID_NAME
   Entry* e = entry(name);
-  if (!e || !e->recv) return 17;
+  if (!e) return 15;
+  if (!e->recv) return 17;
   if (srdelta < 0) {
     uint32_t dlt = static_cast<uint32_t>(-srdelta);
     if (e->send_urefs >= dlt) {
@@ -1605,6 +1607,11 @@ bool fixed_kobj(const Port& p) {
 
 int port_deallocate(uint32_t name) {
   IpcHold h;
+  // XNU's mach_port_deallocate_kernel answers KERN_SUCCESS for MACH_PORT_NULL and
+  // MACH_PORT_DEAD (mach_port.c: `if (!MACH_PORT_VALID(name)) return KERN_SUCCESS;`). This
+  // answered KERN_INVALID_NAME (15) for both, and launchd deallocates ports it may not hold,
+  // under os_assert_zero(...) -- which reports the value it got, "0xf".
+  if (name == 0 || name == kDead) return 0;
   Entry* e = entry(name);
   if (!e) return 15;
   if (e->dead_urefs) {
@@ -1632,8 +1639,12 @@ int port_deallocate(uint32_t name) {
 
 int port_mod_refs(uint32_t name, uint32_t right, int32_t delta) {
   IpcHold h;
+  // XNU mach_port_mod_refs: for an invalid name SEND and SEND_ONCE succeed, the rest answer
+  // KERN_INVALID_NAME; a right number out of range is KERN_INVALID_VALUE (18).
+  if (right >= 6) return 18;
+  if (name == 0 || name == kDead) return right <= 2 ? 0 : 15;
   Entry* e = entry(name);
-  if (!e) return name ? 15 : 0;
+  if (!e) return 15;
   switch (right) {
     case 0:  // SEND
       if (e->dead_urefs) {
@@ -1693,6 +1704,9 @@ int port_mod_refs(uint32_t name, uint32_t right, int32_t delta) {
 
 int port_insert_right(uint32_t name, uint32_t poly, uint32_t disposition) {
   IpcHold h;
+  // XNU: !MACH_PORT_VALID(name) or a bad polyPoly -> KERN_INVALID_VALUE (18); a name that is
+  // not here -> KERN_INVALID_NAME (from the lookup).
+  if (name == 0 || name == kDead) return 18;
   Entry* e = entry(name);
   if (!e) return 15;
   if (disposition == 20 || disposition == 19 || disposition == 17) {
@@ -1722,9 +1736,13 @@ int port_insert_right(uint32_t name, uint32_t poly, uint32_t disposition) {
 // sets it is in already).
 int port_insert_member(uint32_t name, uint32_t pset) {
   IpcHold h;
+  // XNU ipc_object_translate_port_pset: !MACH_PORT_VALID or a right of the wrong kind is
+  // KERN_INVALID_RIGHT; a name that is not in the space is KERN_INVALID_NAME.
+  if (name == 0 || name == kDead || pset == 0 || pset == kDead) return 17;
   Entry* e = entry(name);
   Entry* s = entry(pset);
-  if (!e || !s || !s->pset || !e->recv) return 15;
+  if (!e || !s) return 15;
+  if (!s->pset || !e->recv) return 17;
   Port& set = g->ports[s->port];
   Port& p = g->ports[e->port];
   if (in_set(p, s->port)) return 0;
@@ -1736,9 +1754,11 @@ int port_insert_member(uint32_t name, uint32_t pset) {
 
 int port_extract_member(uint32_t name, uint32_t pset) {
   IpcHold h;
+  if (name == 0 || name == kDead || pset == 0 || pset == kDead) return 17;
   Entry* e = entry(name);
   Entry* s = entry(pset);
-  if (!e || !s || !s->pset || !e->recv) return 15;
+  if (!e || !s) return 15;
+  if (!s->pset || !e->recv) return 17;
   Port& set = g->ports[s->port];
   Port& p = g->ports[e->port];
   if (!list_remove(p.sets, p.nsets, s->port)) return 12;  // KERN_NOT_IN_SET
@@ -1749,12 +1769,17 @@ int port_extract_member(uint32_t name, uint32_t pset) {
 // mach_port_move_member: out of every set it is in, then into `after` (0: into none).
 int port_move_member(uint32_t member, uint32_t after) {
   IpcHold h;
+  // XNU: !MACH_PORT_VALID(member) or after == MACH_PORT_DEAD -> KERN_INVALID_RIGHT; a member
+  // without the receive right -> KERN_INVALID_RIGHT; a missing name -> KERN_INVALID_NAME.
+  if (member == 0 || member == kDead || after == kDead) return 17;
   Entry* e = entry(member);
-  if (!e || !e->recv) return 15;
+  if (!e) return 15;
+  if (!e->recv) return 17;
   Entry* s = nullptr;
   if (after) {
     s = entry(after);
-    if (!s || !s->pset) return 15;
+    if (!s) return 15;
+    if (!s->pset) return 17;
   }
   if (!after && !g->ports[e->port].nsets) return 12;  // KERN_NOT_IN_SET
   leave_sets(e->port);
@@ -1771,6 +1796,13 @@ int port_move_member(uint32_t member, uint32_t after) {
 
 int port_type(uint32_t name, uint32_t* type) {
   IpcHold h;
+  // XNU mach_port_type: MACH_PORT_NULL is KERN_INVALID_NAME; MACH_PORT_DEAD succeeds with the
+  // dead-name type bit (mach_port.c).
+  if (name == kDead) {
+    *type = TYPE_DEAD_NAME;
+    return 0;
+  }
+  if (name == 0) return 15;
   Entry* e = entry(name);
   if (!e) return 15;
   uint32_t t = 0;
@@ -1787,6 +1819,8 @@ int port_request_notification(uint32_t name, int32_t msgid, uint32_t sync, uint3
                               uint32_t disposition, uint32_t* previous) {
   IpcHold h;
   *previous = 0;
+  // XNU mach_port_request_notification: !MACH_PORT_VALID -> KERN_INVALID_ARGUMENT.
+  if (name == 0 || name == kDead) return 4;
   Entry* e = entry(name);
   if (!e) return 15;
   uint32_t nid = 0;
@@ -1838,6 +1872,22 @@ int port_request_notification(uint32_t name, int32_t msgid, uint32_t sync, uint3
 
 int port_get_attributes(uint32_t name, int32_t flavor, uint64_t info, uint64_t count_ptr) {
   IpcHold h;
+  // XNU mach_port_get_attributes: an invalid name is NOT a name error -- flavor 1 (LIMITS) and
+  // 3 (DNREQUESTS) succeed with a zero answer, the rest answer KERN_INVALID_RIGHT.
+  const bool invalid = name == 0 || name == kDead;
+  if (invalid) {
+    if (flavor == 1) {
+      uint32_t zero = 0;
+      memcpy(reinterpret_cast<void*>(count_ptr), &zero, 4);  // XNU: *count = 0
+      return 0;
+    }
+    if (flavor == 3) {
+      int32_t zero = 0;
+      memcpy(reinterpret_cast<void*>(info), &zero, 4);
+      return 0;
+    }
+    return 17;
+  }
   Entry* e = entry(name);
   if (!e) return 15;
   uint32_t cnt;
@@ -1864,16 +1914,22 @@ int port_set_attributes(uint32_t, int32_t, const int32_t*, uint32_t) { return 0;
 
 int port_get_context(uint32_t name, uint64_t* context) {
   IpcHold h;
+  // XNU: !MACH_PORT_VALID -> KERN_INVALID_RIGHT; a name not here -> KERN_INVALID_NAME; a name
+  // without the receive right -> KERN_INVALID_RIGHT (ipc_port_translate_receive).
+  if (name == 0 || name == kDead) return 17;
   Entry* e = entry(name);
-  if (!e || !e->recv) return 15;
+  if (!e) return 15;
+  if (!e->recv) return 17;
   *context = g->ports[e->port].context;
   return 0;
 }
 
 int port_set_context(uint32_t name, uint64_t context) {
   IpcHold h;
+  if (name == 0 || name == kDead) return 17;
   Entry* e = entry(name);
-  if (!e || !e->recv) return 15;
+  if (!e) return 15;
+  if (!e->recv) return 17;
   g->ports[e->port].context = context;
   return 0;
 }
@@ -2045,8 +2101,12 @@ uint32_t mk_timer_create() {
 
 int mk_timer_destroy(uint32_t name) {
   IpcHold h;
+  // XNU mk_timer.c: the lookup refuses a name that is not here with KERN_INVALID_NAME, a right
+  // that is not receive with KERN_INVALID_RIGHT, and only a non-timer port with KERN_INVALID_ARGUMENT.
   Entry* e = entry(name);
-  if (!e || g->ports[e->port].kind != Kind::kTimer) return 4;
+  if (!e) return 15;
+  if (!e->recv) return 17;
+  if (g->ports[e->port].kind != Kind::kTimer) return 4;
   e->recv = false;
   kill_port(e->port);
   free_name(name);
@@ -2057,7 +2117,8 @@ int mk_timer_arm(uint32_t name, uint64_t deadline) {
   {
     IpcHold h;
     Entry* e = entry(name);
-    if (!e || g->ports[e->port].kind != Kind::kTimer) return 4;
+    if (!e) return 15;
+    if (g->ports[e->port].kind != Kind::kTimer) return 4;
     g->ports[e->port].deadline = deadline;
     g->ports[e->port].armed = true;
   }
@@ -2068,7 +2129,8 @@ int mk_timer_arm(uint32_t name, uint64_t deadline) {
 int mk_timer_cancel(uint32_t name, uint64_t* result_time) {
   IpcHold h;
   Entry* e = entry(name);
-  if (!e || g->ports[e->port].kind != Kind::kTimer) return 4;
+  if (!e) return 15;
+  if (g->ports[e->port].kind != Kind::kTimer) return 4;
   Port& p = g->ports[e->port];
   if (result_time) *result_time = p.armed ? p.deadline : 0;
   p.armed = false;

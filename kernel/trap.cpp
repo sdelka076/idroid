@@ -24,11 +24,58 @@ struct Rec {
   uint64_t a[4];   // its first four arguments
   uint64_t result;
   bool known;      // false: a number bsd_name() has no name for (an unimplemented call)
+  bool mach;       // a Mach trap (negative x16): `num` is -x16, its answer is a kern_return_t
 };
 struct Ring { Rec recs[kRing]; int next; };
 Ring& calls_ring() {
   static thread_local Ring ring;
   return ring;
+}
+
+// Mach traps whose answer is a kern_return_t (0 = success). Others return a port name or a
+// count (thread_self_trap, mach_reply_port, mk_timer_create, ...), and a non-zero answer from
+// those is not a refusal.
+bool mach_returns_kr(int n) {
+  using namespace idroid::gen;
+  switch (n) {
+    case M__kernelrpc_mach_port_allocate_trap:
+    case M__kernelrpc_mach_port_deallocate_trap:
+    case M__kernelrpc_mach_port_mod_refs_trap:
+    case M__kernelrpc_mach_port_move_member_trap:
+    case M__kernelrpc_mach_port_insert_right_trap:
+    case M__kernelrpc_mach_port_insert_member_trap:
+    case M__kernelrpc_mach_port_extract_member_trap:
+    case M__kernelrpc_mach_port_construct_trap:
+    case M__kernelrpc_mach_port_destruct_trap:
+    case M__kernelrpc_mach_port_guard_trap:
+    case M__kernelrpc_mach_port_unguard_trap:
+    case M__kernelrpc_mach_port_request_notification_trap:
+    case M__kernelrpc_mach_port_type_trap:
+    case M__kernelrpc_mach_port_get_attributes_trap:
+    case M__kernelrpc_mach_vm_allocate_trap:
+    case M__kernelrpc_mach_vm_map_trap:
+    case M__kernelrpc_mach_vm_deallocate_trap:
+    case M__kernelrpc_mach_vm_protect_trap:
+    case M__kernelrpc_mach_vm_purgable_control_trap:
+    case M_semaphore_signal_trap:
+    case M_semaphore_signal_all_trap:
+    case M_semaphore_signal_thread_trap:
+    case M_semaphore_wait_trap:
+    case M_semaphore_wait_signal_trap:
+    case M_semaphore_timedwait_trap:
+    case M_semaphore_timedwait_signal_trap:
+    case M_mk_timer_destroy_trap:
+    case M_mk_timer_arm_trap:
+    case M_mk_timer_arm_leeway_trap:
+    case M_mk_timer_cancel_trap:
+    case M_mach_timebase_info_trap:
+    case M_task_for_pid:
+    case M_task_name_for_pid:
+    case M_pid_for_task:
+      return true;
+    default:
+      return false;
+  }
 }
 
 // The guest's return addresses: lr, then the frame-pointer chain (frames are in guest
@@ -113,7 +160,38 @@ void dispatch(ucontext_t* uc) {
          (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2],
          (unsigned long long)x[3], (unsigned long long)x[4], (unsigned long long)x[5]);
     if (log_on(Log::kTrap) && log_on(Log::kCaller)) log_frames(c.th ? c.th->host_tid : 0, uc);
+    // Mach traps go into the same ring as BSD calls: launchd's abort names no call ("assertion
+    // failed: launchd + 333176 ...: 0xf"), and 0xf is the value passed to os_assert_zero(expr),
+    // which is a kern_return_t (15 = KERN_INVALID_NAME), not an errno -- so the call that was
+    // refused is a Mach one, and the BSD-only ring could never show it.
+    const bool pid1 = proc::self_pid() == 1;
+    Ring& ring = calls_ring();
+    const int slot = ring.next++ % kRing;
+    {
+      Rec& rec = ring.recs[slot];
+      rec.num = -n;
+      for (int i = 0; i < 4; ++i) rec.a[i] = a[i];
+      rec.err = 0; rec.result = 0;
+      rec.known = mach_name(n) != nullptr && strcmp(mach_name(n), "?") != 0;
+      rec.mach = true;
+    }
     uint64_t kr = mach(c, n, a);
+    {
+      Rec& rec = ring.recs[slot];
+      // Only the traps that answer a kern_return_t have a refusal to report; the value under
+      // the IPC error codes (0x10000000 and up) is a message error, not a name/right one.
+      const bool refused = mach_returns_kr(n) && kr && kr < 0x10000000u;
+      rec.err = refused ? static_cast<int>(kr) : 0;
+      rec.result = kr;
+      // pid 1's refused Mach traps, as they happen: launchd's abort reports the value passed to
+      // os_assert_zero()/"0xf" (libc os/assumes.c: the code is the expression's value) and the
+      // BSD-only ring could never show a Mach trap -- one answering 15 (KERN_INVALID_NAME) is
+      // exactly that value.
+      if (pid1 && refused)
+        logf("ikernel: pid 1 mach %s(%#llx, %#llx, %#llx, %#llx) -> kern_return %d",
+             mach_name(n), (unsigned long long)a[0], (unsigned long long)a[1],
+             (unsigned long long)a[2], (unsigned long long)a[3], rec.err);
+    }
     ILOG(kTrap, "[%d] mach %s(%#llx, %#llx, %#llx, %#llx) = %#llx", c.th ? c.th->host_tid : 0,
          mach_name(n), (unsigned long long)a[0], (unsigned long long)a[1],
          (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)kr);
@@ -147,6 +225,7 @@ void dispatch(ucontext_t* uc) {
     for (int i = 0; i < 4; ++i) rec.a[i] = a[i];
     rec.err = 0; rec.result = 0;
     rec.known = bsd_name(n) != nullptr;
+    rec.mach = false;
   }
   Sys r = bsd(c, n, a);
   {
@@ -208,10 +287,11 @@ void dump_calls_ring(const char* who) {
   logf("  %s's last %d calls, oldest first (n, arguments, answer):", who, count);
   for (int i = 0; i < count; ++i) {
     const Rec& r = ring.recs[(ring.next + kRing - count + i) % kRing];
-    const char* name = bsd_name(r.num);
+    const char* name = r.mach ? mach_name(-r.num) : bsd_name(r.num);
+    const char* unit = r.mach ? "kern_return " : r.err ? "errno " : "";
     logf("    %s %#llx %#llx %#llx %#llx -> %s%#llx", name ? name : "(no name for this number)",
          (unsigned long long)r.a[0], (unsigned long long)r.a[1], (unsigned long long)r.a[2],
-         (unsigned long long)r.a[3], r.err ? "errno " : "", (unsigned long long)(r.err ? r.err : r.result));
+         (unsigned long long)r.a[3], unit, (unsigned long long)(r.err ? r.err : r.result));
   }
 }
 
